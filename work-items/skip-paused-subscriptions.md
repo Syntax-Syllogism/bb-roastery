@@ -1,5 +1,5 @@
 ---
-status: TODO
+status: DONE
 project: bb-roastery
 epic: Gift subscriptions
 tags:
@@ -66,4 +66,8 @@ Add test methods to `GiftSubscriptionRenewalServiceTest`:
 
 ## Code Review
 
+- 2026-12-01 20:17 UTC — Review round 1 approved. The full cumulative `main...HEAD` diff was reviewed with a clean worktree and passing deterministic gate. Pause filtering matches the specified date boundary; tests cover ongoing, ending-today, ended, blank-pause, unchanged paused renewal dates, and returned count. No findings or task completion gaps.
+
 ## Changelog
+- 2026-12-01 — Committed the renewal query filter and regression test in `66b9ece`. The test covers the returned count, both pause-end boundaries, and unchanged renewal dates for the skipped subscription. The existing test covers blank pauses. Deployment to `bb-roastery` succeeded (10/10 components), and the targeted class and local Apex suite each passed 2/2 tests. Ready for the loop review.
+- 2026-12-01 — Merged as PR #1 (squash `7c86993`) after one review round.
