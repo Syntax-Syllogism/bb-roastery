@@ -38,4 +38,36 @@ private class GiftSubscriptionRenewalServiceTest {
     Assert.isNull(byName.get('Future').Last_Renewed_On__c);
     Assert.isNull(byName.get('Cancelled').Last_Renewed_On__c);
   }
+
+  @IsTest
+  static void renew_skipsOnlySubscriptionsWithOngoingPauses() {
+    Date overdueDate = TODAY.addDays(-3);
+    Date previousRenewal = overdueDate.addMonths(-1);
+    Gift_Subscription__c paused = sub('Ongoing pause', 'Active', overdueDate);
+    paused.Paused_Until__c = TODAY.addDays(1);
+    paused.Last_Renewed_On__c = previousRenewal;
+    Gift_Subscription__c endingToday = sub('Pause ends today', 'Active', TODAY);
+    endingToday.Paused_Until__c = TODAY;
+    Gift_Subscription__c endedYesterday = sub('Pause ended yesterday', 'Active', TODAY);
+    endedYesterday.Paused_Until__c = TODAY.addDays(-1);
+    insert new List<Gift_Subscription__c>{ paused, endingToday, endedYesterday };
+
+    Test.startTest();
+    Integer renewed = GiftSubscriptionRenewalService.renew(TODAY);
+    Test.stopTest();
+
+    Assert.areEqual(2, renewed, 'only subscriptions whose pauses have ended renew');
+    Set<Id> subscriptionIds = new Set<Id>{ paused.Id, endingToday.Id, endedYesterday.Id };
+    Map<Id, Gift_Subscription__c> byId = new Map<Id, Gift_Subscription__c>([
+      SELECT Next_Renewal_Date__c, Last_Renewed_On__c
+      FROM Gift_Subscription__c
+      WHERE Id IN :subscriptionIds
+    ]);
+    Assert.areEqual(overdueDate, byId.get(paused.Id).Next_Renewal_Date__c);
+    Assert.areEqual(previousRenewal, byId.get(paused.Id).Last_Renewed_On__c);
+    Assert.areEqual(TODAY.addMonths(1), byId.get(endingToday.Id).Next_Renewal_Date__c);
+    Assert.areEqual(TODAY, byId.get(endingToday.Id).Last_Renewed_On__c);
+    Assert.areEqual(TODAY.addMonths(1), byId.get(endedYesterday.Id).Next_Renewal_Date__c);
+    Assert.areEqual(TODAY, byId.get(endedYesterday.Id).Last_Renewed_On__c);
+  }
 }
