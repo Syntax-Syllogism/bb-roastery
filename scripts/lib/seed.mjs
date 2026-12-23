@@ -41,6 +41,26 @@ const WARDEN_PROFILE_LICENSES = {
   'BB Seasonal Platform': 'Salesforce Platform',
 };
 
+export function readWardenHires(repoRoot) {
+  return JSON.parse(readFileSync(join(repoRoot, 'layers/warden/data/hires.json'), 'utf8')).users;
+}
+
+// Usernames are unique across all of Salesforce, so each org gets its own
+// suffix. Write copies of the Warden input files with this org's usernames so
+// the tour commands work as printed.
+export function writeWardenTourFiles(repoRoot, orgId, { outDir = join(repoRoot, '.demo') } = {}) {
+  const users = readWardenHires(repoRoot).map((hire) => ({
+    ...hire,
+    Username: suffixedUsername(hire.Username, orgId),
+  }));
+  mkdirSync(outDir, { recursive: true });
+  const write = (name, list) =>
+    writeFileSync(join(outDir, name), `${JSON.stringify({ users: list }, null, 2)}\n`, 'utf8');
+  write('hires.json', users);
+  write('maya.json', users.filter((user) => user.FirstName === 'Maya'));
+  return users;
+}
+
 export function resolveDateOffset(baseDate, offsetDays) {
   const d = new Date(Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth(), baseDate.getUTCDate()));
   d.setUTCDate(d.getUTCDate() + offsetDays);
@@ -76,6 +96,7 @@ export function buildAccountUpserts(accounts, { includeRegion = false } = {}) {
         Demo_Key__c: acct.Demo_Key__c,
         Name: acct.Name,
         Industry: acct.Industry,
+        Type: acct.Type || '',
       };
       if (includeRegion) {
         row.Region__c = acct.Region__c || '';
@@ -233,11 +254,11 @@ export function seedCore(alias, { repoRoot, baseDate = new Date(), includeWarden
   const subscriptions = JSON.parse(readFileSync(join(repoRoot, 'data/subscriptions.json'), 'utf8'));
 
   let accountsToConsider = coreAccounts;
-  let accountColumns = ['Demo_Key__c', 'Name', 'Industry'];
+  let accountColumns = ['Demo_Key__c', 'Name', 'Industry', 'Type'];
   if (includeWardenAccounts) {
     const wardenAccounts = JSON.parse(readFileSync(join(repoRoot, 'layers/warden/data/accounts.json'), 'utf8'));
     accountsToConsider = [...coreAccounts, ...wardenAccounts];
-    accountColumns = ['Demo_Key__c', 'Name', 'Industry', 'Region__c'];
+    accountColumns = ['Demo_Key__c', 'Name', 'Industry', 'Type', 'Region__c'];
   }
 
   const allAccountKeys = accountsToConsider.map((a) => a.Demo_Key__c);
@@ -344,7 +365,7 @@ function ensureUser(alias, userDef, orgId, { runSfFn = runSf, log = console.log 
     return { id: existingId, username, created: false };
   }
 
-  const profileName = userDef.profileName || userDef.ProfileName;
+  const profileName = userDef.profile || userDef.profileName || userDef.ProfileName;
   if (!profileName) {
     throw new Error(`User definition for ${username} is missing ProfileName.`);
   }
@@ -536,16 +557,16 @@ function removeGroupMembership(alias, userId, groupDeveloperName, { runSfFn = ru
   return removed;
 }
 
-export function seedWardenLayer(alias, orgId, { repoRoot, runSfFn = runSf, log = console.log } = {}) {
-  const hires = JSON.parse(readFileSync(join(repoRoot, 'layers/warden/data/hires.json'), 'utf8'));
+export function seedWardenLayer(alias, orgId, { repoRoot, tourDir = null, runSfFn = runSf, log = console.log } = {}) {
+  const hires = readWardenHires(repoRoot);
   const neededByLicense = new Map();
   for (const hire of hires) {
     if (queryUserId(alias, suffixedUsername(hire.Username, orgId), { runSfFn })) {
       continue;
     }
-    const license = WARDEN_PROFILE_LICENSES[hire.ProfileName];
+    const license = WARDEN_PROFILE_LICENSES[hire.profile];
     if (!license) {
-      throw new Error(`No known license for profile "${hire.ProfileName}" in hires.json.`);
+      throw new Error(`No known license for profile "${hire.profile}" in hires.json.`);
     }
     neededByLicense.set(license, (neededByLicense.get(license) || 0) + 1);
   }
@@ -590,6 +611,8 @@ export function seedWardenLayer(alias, orgId, { repoRoot, runSfFn = runSf, log =
       reconciled += removeGroupMembership(alias, user.id, grp, { runSfFn });
     }
   }
+  const tourUsers = writeWardenTourFiles(repoRoot, orgId, tourDir ? { outDir: tourDir } : {});
+  log(`Wrote .demo/hires.json and .demo/maya.json for the tour (${tourUsers.map((u) => u.Username).join(', ')}).`);
   log('Warden note: warden-base is not installed automatically; see docs/tour.md to add the grant ledger.');
   return { usersSkipped: false, users, reconciled };
 }
@@ -680,17 +703,38 @@ export function markCheckrPackageInstalled(
   return state;
 }
 
-function queryCheckrProfileGrants(alias, { runSfFn = runSf } = {}) {
+/**
+ * Profile grants for the two CheckR permissions the demo takes away from System
+ * Administrator. SetupEntityAccess cannot return the permission's name, so look
+ * up the permissions first and match them by ID.
+ */
+export function queryCheckrProfileGrants(alias, { runSfFn = runSf } = {}) {
+  const permRes = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    "SELECT Id, DeveloperName FROM CustomPermission WHERE DeveloperName IN ('CKR_BypassGate', 'CKR_Audit_Maintenance')",
+    '--json',
+  ]);
+  const nameById = new Map((permRes.json?.result?.records || []).map((p) => [p.Id, p.DeveloperName]));
+  if (nameById.size === 0) {
+    return [];
+  }
   const res = runSfFn([
     'data',
     'query',
     '--target-org',
     alias,
     '--query',
-    "SELECT Id, ParentId, Parent.Profile.Name, SetupEntityId, SetupEntity.DeveloperName FROM SetupEntityAccess WHERE Parent.IsOwnedByProfile = true AND SetupEntityId IN (SELECT Id FROM CustomPermission WHERE DeveloperName IN ('CKR_BypassGate', 'CKR_Audit_Maintenance'))",
+    `SELECT Id, ParentId, Parent.Profile.Name, SetupEntityId FROM SetupEntityAccess WHERE Parent.IsOwnedByProfile = true AND SetupEntityId IN (${soqlInClause([...nameById.keys()])})`,
     '--json',
   ]);
-  return res.json?.result?.records || [];
+  return (res.json?.result?.records || []).map((rec) => ({
+    ...rec,
+    developerName: nameById.get(rec.SetupEntityId) || null,
+  }));
 }
 
 function assertCheckrTemplateOwnership(alias, { runSfFn = runSf } = {}) {
@@ -860,7 +904,7 @@ export function seedCheckrLayer(
           parentId: rec.ParentId,
           profileName: rec.Parent?.Profile?.Name || 'System Administrator',
           setupEntityId: rec.SetupEntityId,
-          developerName: rec.SetupEntity?.DeveloperName || null,
+          developerName: rec.developerName,
         };
         const key = grantKey(entry);
         if (!trackedGrantKeys.has(key)) {
@@ -904,7 +948,7 @@ export function seedCheckrLayer(
           )
         : remainingAdminGrants;
     if (blockingRemaining.length > 0) {
-      const names = blockingRemaining.map((rec) => rec.SetupEntity?.DeveloperName || rec.Id).join(', ');
+      const names = blockingRemaining.map((rec) => rec.developerName || rec.Id).join(', ');
       throw new Error(
         `CheckR grant reconciliation failed: System Administrator still holds ${names}.`
       );
@@ -1099,7 +1143,7 @@ function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfF
   let removed = 0;
   const targets = [];
   if (layers.includes('warden')) {
-    const hires = JSON.parse(readFileSync(join(repoRoot, 'layers/warden/data/hires.json'), 'utf8'));
+    const hires = readWardenHires(repoRoot);
     for (const h of hires) {
       targets.push({
         username: suffixedUsername(h.Username, orgId),

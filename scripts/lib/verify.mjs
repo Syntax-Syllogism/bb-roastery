@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hasPermissionSetAssignment, runSf, suffixedUsername } from './org.mjs';
-import { soqlInClause } from './seed.mjs';
+import { queryCheckrProfileGrants, soqlInClause } from './seed.mjs';
 
 const DEFAULT_REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
@@ -189,21 +189,12 @@ export function verifyOrg(
       if (!hasPermissionSetAssignment(alias, adminUsername, 'CKR_Admin', { runSfFn })) {
         issues.push(`Connecting user ${adminUsername} is missing permission set CKR_Admin.`);
       }
-      const grantsRes = runSfFn([
-        'data',
-        'query',
-        '--target-org',
-        alias,
-        '--query',
-        "SELECT Id, Parent.Profile.Name, SetupEntity.DeveloperName FROM SetupEntityAccess WHERE Parent.IsOwnedByProfile = true AND SetupEntityId IN (SELECT Id FROM CustomPermission WHERE DeveloperName IN ('CKR_BypassGate', 'CKR_Audit_Maintenance'))",
-        '--json',
-      ]);
-      const adminGrants = (grantsRes.json?.result?.records || []).filter(
+      const adminGrants = queryCheckrProfileGrants(alias, { runSfFn }).filter(
         (rec) => rec.Parent?.Profile?.Name === 'System Administrator'
       );
       if (adminGrants.length > 0) {
         const names = adminGrants
-          .map((rec) => rec.SetupEntity?.DeveloperName || rec.Id)
+          .map((rec) => rec.developerName || rec.Id)
           .join(', ');
         issues.push(
           `System Administrator still holds CheckR bypass/audit profile grant(s): ${names}.`

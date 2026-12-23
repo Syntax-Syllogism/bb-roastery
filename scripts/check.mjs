@@ -22,7 +22,7 @@ const REQUIRED_STATUSES = [
   'Retry Scheduled',
 ];
 
-function walkFiles(dir, ignoreDirs = new Set(['.git', '.loop', 'node_modules', '.sf', '.sfdx'])) {
+function walkFiles(dir, ignoreDirs = new Set(['.git', '.loop', 'node_modules', '.sf', '.demo', '.sfdx'])) {
   const files = [];
   for (const entry of readdirSync(dir)) {
     if (ignoreDirs.has(entry)) {
@@ -185,8 +185,10 @@ export function runOfflineChecks() {
     }
   }
 
-  const personas = readJson('layers/warden/data/personas.json', errors);
-  if (personas && typeof personas === 'object') {
+  const personas = readJson('layers/warden/data/personas.json', errors)?.personas;
+  if (!personas || typeof personas !== 'object') {
+    errors.push('layers/warden/data/personas.json must be an object with a "personas" key.');
+  } else {
     for (const name of Object.keys(personas)) {
       knownNames.add(name);
     }
@@ -197,8 +199,10 @@ export function runOfflineChecks() {
     }
   }
 
-  const hires = readJson('layers/warden/data/hires.json', errors);
-  if (Array.isArray(hires)) {
+  const hires = readJson('layers/warden/data/hires.json', errors)?.users;
+  if (!Array.isArray(hires)) {
+    errors.push('layers/warden/data/hires.json must be an object with a "users" array.');
+  } else {
     for (const h of hires) {
       knownNames.add(`${h.FirstName} ${h.LastName}`);
       knownNames.add(h.Email);

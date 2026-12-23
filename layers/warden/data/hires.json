@@ -1,27 +1,31 @@
-[
-  {
-    "Username": "maya@brewtiful-beans.example",
-    "FirstName": "Maya",
-    "LastName": "Chen",
-    "Alias": "mchen",
-    "Email": "maya@brewtiful-beans.example",
-    "Title": "Seasonal Support & Sales Rep",
-    "ProfileName": "BB Seasonal",
-    "personas": [
-      "SalesRep",
-      "Support"
-    ]
-  },
-  {
-    "Username": "alex@brewtiful-beans.example",
-    "FirstName": "Alex",
-    "LastName": "Kim",
-    "Alias": "akim",
-    "Email": "alex@brewtiful-beans.example",
-    "Title": "Wholesale Sales Rep",
-    "ProfileName": "BB Seasonal Platform",
-    "personas": [
-      "SalesRep"
-    ]
-  }
-]
+{
+  "users": [
+    {
+      "match": "Username",
+      "Username": "maya@brewtiful-beans.example",
+      "FirstName": "Maya",
+      "LastName": "Chen",
+      "Alias": "mchen",
+      "Email": "maya@brewtiful-beans.example",
+      "Title": "Seasonal Support & Sales Rep",
+      "profile": "BB Seasonal",
+      "personas": [
+        "SalesRep",
+        "Support"
+      ]
+    },
+    {
+      "match": "Username",
+      "Username": "alex@brewtiful-beans.example",
+      "FirstName": "Alex",
+      "LastName": "Kim",
+      "Alias": "akim",
+      "Email": "alex@brewtiful-beans.example",
+      "Title": "Wholesale Sales Rep",
+      "profile": "BB Seasonal Platform",
+      "personas": [
+        "SalesRep"
+      ]
+    }
+  ]
+}

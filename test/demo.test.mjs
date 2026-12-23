@@ -583,7 +583,14 @@ if (args[0] === 'data' && args[1] === 'query') {
     out({ status: 0, result: { records: recs.map((r) => ({ Id: r.Id })) } });
   }
 
+  if (/FROM CustomPermission\\b/i.test(q)) {
+    const byId = new Map(state.setupEntityAccess.map((g) => [g.SetupEntityId, g.DeveloperName]));
+    out({ status: 0, result: { records: [...byId].map(([Id, DeveloperName]) => ({ Id, DeveloperName })) } });
+  }
+
   if (/FROM SetupEntityAccess\\b/i.test(q)) {
+    // Salesforce rejects this field: SetupEntity can point to many object types.
+    if (/SetupEntity\\.DeveloperName/i.test(q)) fail("No such column 'DeveloperName' on entity 'ApexClass'.");
     const parentId = parseEq(q, 'ParentId');
     const entityId = parseEq(q, 'SetupEntityId');
     let recs = state.setupEntityAccess;
@@ -604,7 +611,6 @@ if (args[0] === 'data' && args[1] === 'query') {
           ParentId: g.ParentId,
           Parent: { Profile: { Name: g.ProfileName } },
           SetupEntityId: g.SetupEntityId,
-          SetupEntity: { DeveloperName: g.DeveloperName },
         })),
       },
     });
@@ -666,6 +672,7 @@ if (args[0] === 'data' && args[1] === 'upsert' && args[2] === 'bulk') {
       if (existing) {
         existing.Name = row.Name;
         existing.Industry = row.Industry;
+        if ('Type' in row) existing.Type = row.Type;
         if ('Region__c' in row) existing.Region__c = row.Region__c;
       } else {
         state.accounts.push({
@@ -674,7 +681,7 @@ if (args[0] === 'data' && args[1] === 'upsert' && args[2] === 'bulk') {
           Name: row.Name,
           Industry: row.Industry,
           Region__c: row.Region__c || '',
-          Type: '',
+          Type: row.Type || '',
           OwnerId: state.users[0].Id,
         });
       }
@@ -934,27 +941,17 @@ if (args[0] === 'apex' && args[1] === 'run') {
       fail('CheckR template collision: Wholesale_Buyer_Onboarding is not owned by Brewtiful Beans demo.');
     }
 
-    const desiredTypes = {
-      'bb-acct-daily-grind': 'Prospect',
-      'bb-acct-copper-kettle': 'Customer - Direct',
-      'bb-acct-harbor-roasters': 'Customer - Direct',
-      'bb-acct-morning-ritual': 'Prospect',
-    };
-    const toUpdate = state.accounts.filter(
-      (a) => Object.hasOwn(desiredTypes, a.Demo_Key__c) && (a.Type !== desiredTypes[a.Demo_Key__c] || a.OwnerId !== ownerId)
-    );
-    const pausesTemplate = code.includes('CKR_Active__c = false');
-    const gateActive = tpl.CKR_Active__c && tpl.CKR_Status__c === 'Published' && !adminHasBypassGate();
-    if (toUpdate.length > 0) {
-      if (gateActive && !pausesTemplate) {
-        fail('CheckR gate blocked Account Type change to Customer - Direct');
-      }
-      for (const acct of toUpdate) {
-        acct.Type = desiredTypes[acct.Demo_Key__c];
-        acct.OwnerId = ownerId;
-      }
+    // Like CheckR 0.2.1: a published rule blocks every change to Customer - Direct,
+    // whether or not the template is active. New records are never gated.
+    if (/=\\s*'Customer - Direct'/.test(code.replace(/CKR_TargetValue__c = 'Customer - Direct'/, ''))) {
+      fail('FIELD_CUSTOM_VALIDATION_EXCEPTION, Credit vetting must be complete before Daily Grind becomes a customer.');
     }
-    // Restored to active in finally block.
+    const prospects = ['bb-acct-daily-grind', 'bb-acct-morning-ritual'];
+    const owned = [...prospects, 'bb-acct-copper-kettle', 'bb-acct-harbor-roasters'];
+    for (const acct of state.accounts.filter((a) => owned.includes(a.Demo_Key__c))) {
+      if (prospects.includes(acct.Demo_Key__c)) acct.Type = 'Prospect';
+      acct.OwnerId = ownerId;
+    }
     tpl.CKR_Active__c = true;
 
     const dailyGrind = state.accounts.find((a) => a.Demo_Key__c === 'bb-acct-daily-grind');
@@ -1957,9 +1954,9 @@ test('CheckR refuses collision with pre-existing inactive same-name template wit
       'Priya should not be created when template collision stops setup'
     );
     assert.equal(
-      st.accounts.find((a) => a.Demo_Key__c === 'bb-acct-copper-kettle').Type,
-      '',
-      'Account types must not be mutated on template collision'
+      fake.readCalls().some((c) => c.args[0] === 'apex'),
+      false,
+      'The CheckR seed must not run on template collision'
     );
 
     // Running layers/checkr/apex/seed.apex directly also refuses the colliding template.

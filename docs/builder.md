@@ -126,13 +126,14 @@ assignments for the selected scope, then runs steps 6 to 8 again.
     marker `[bb-demo:wholesale-buyer-onboarding]` in `CKR_Description__c`. Both
     `seedCheckrLayer` and `seed.apex` refuse same-name template collisions
     lacking this marker before modifying, publishing, or activating anything.
-  - Sets `Type` and `OwnerId` on four core accounts: Copper Kettle Coffee and
-    Harbor Roasters become `Customer - Direct`; Daily Grind Café Group and
-    Morning Ritual Cafés become `Prospect`. Brewtiful Beans HQ is not changed.
+  - Sets `OwnerId` on four core accounts, and sets Daily Grind Café Group and
+    Morning Ritual Cafés back to `Prospect`. The core seed creates Copper Kettle
+    Coffee and Harbor Roasters as `Customer - Direct`, because CheckR does not
+    gate new records. The layer never changes an account to `Customer - Direct`,
+    since its own gate would block that. If you change one of those two, use
+    `--reset` to restore it.
   - Reconciles the demo-owned `Wholesale Buyer Onboarding` template and
-    published v1 independently from the checklist instance. When updating
-    accounts while the demo-owned template is active, temporarily pauses only
-    that template inside a `try/finally` block and restores `CKR_Active__c = true`.
+    published v1 independently from the checklist instance.
   - Creates the `Wholesale Buyer Onboarding` checklist instance on the current
     `Daily Grind Café Group` (`bb-acct-daily-grind`) account if one is missing.
 

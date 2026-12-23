@@ -148,45 +148,25 @@ if (publishedVersions.isEmpty()) {
   publishedVersion = publishedVersions[0];
 }
 
-// Reconcile desired Account Type and OwnerId values.
-// If this template is already active with a published gate rule, pause only the
-// demo-owned template during the update so reset/reseed can restore Customer - Direct
-// accounts without bypassing unrelated org rules.
+// The core seed creates the accounts with their Type already set, because CheckR
+// never gates a new record. Here, set the owner and move prospects back. Never
+// change an account to Customer - Direct: the gate blocks that save, and the
+// rules on a published version cannot be paused. Use --reset to restore those.
+Set<String> prospectKeys = new Set<String>{ 'bb-acct-daily-grind', 'bb-acct-morning-ritual' };
 List<Account> toUpdate = new List<Account>();
-Map<String, String> desiredTypes = new Map<String, String>{
-  'bb-acct-daily-grind' => 'Prospect',
-  'bb-acct-copper-kettle' => 'Customer - Direct',
-  'bb-acct-harbor-roasters' => 'Customer - Direct',
-  'bb-acct-morning-ritual' => 'Prospect'
-};
-for (String key : desiredTypes.keySet()) {
-  if (byKey.containsKey(key)) {
-    Account acct = byKey.get(key);
-    String desiredType = desiredTypes.get(key);
-    if (acct.Type != desiredType || acct.OwnerId != ownerId) {
-      acct.Type = desiredType;
-      acct.OwnerId = ownerId;
-      toUpdate.add(acct);
-    }
+for (Account acct : coreAccounts) {
+  Boolean resetToProspect = prospectKeys.contains(acct.Demo_Key__c) && acct.Type != 'Prospect';
+  if (resetToProspect) {
+    acct.Type = 'Prospect';
+  }
+  if (resetToProspect || acct.OwnerId != ownerId) {
+    acct.OwnerId = ownerId;
+    toUpdate.add(acct);
   }
 }
+update toUpdate;
 
-Boolean needsTemplateReactivation = false;
-if (!toUpdate.isEmpty()) {
-  if (template.CKR_Active__c == true) {
-    template.CKR_Active__c = false;
-    update template;
-    needsTemplateReactivation = true;
-  }
-  try {
-    update toUpdate;
-  } finally {
-    if (needsTemplateReactivation || template.CKR_Active__c != true) {
-      template.CKR_Active__c = true;
-      update template;
-    }
-  }
-} else if (template.CKR_Active__c != true) {
+if (template.CKR_Active__c != true) {
   template.CKR_Active__c = true;
   update template;
 }

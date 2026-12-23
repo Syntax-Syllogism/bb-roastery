@@ -261,7 +261,7 @@ sf warden unfreeze --user Username:<maya-username> --no-prompt --target-org <org
 ### Part 6 — Strip One Persona, Offboard, and Restore
 
 ```sh
-sf warden strip --user Username:<maya-username> --persona Support --personas-def layers/warden/data/personas.json --no-prompt --target-org <org>
+sf warden strip --users-def .demo/maya.json --persona Support --personas-def layers/warden/data/personas.json --no-prompt --target-org <org>
 sf warden strip --user Username:<maya-username> --snapshot maya-exit.json --no-prompt --target-org <org>
 sf warden restore --snapshot maya-exit.json --dry-run --target-org <org>
 ```
