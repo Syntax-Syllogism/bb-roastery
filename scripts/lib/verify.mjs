@@ -189,6 +189,26 @@ export function verifyOrg(
       if (!hasPermissionSetAssignment(alias, adminUsername, 'CKR_Admin', { runSfFn })) {
         issues.push(`Connecting user ${adminUsername} is missing permission set CKR_Admin.`);
       }
+      const grantsRes = runSfFn([
+        'data',
+        'query',
+        '--target-org',
+        alias,
+        '--query',
+        "SELECT Id, Parent.Profile.Name, SetupEntity.DeveloperName FROM SetupEntityAccess WHERE Parent.IsOwnedByProfile = true AND SetupEntityId IN (SELECT Id FROM CustomPermission WHERE DeveloperName IN ('CKR_BypassGate', 'CKR_Audit_Maintenance'))",
+        '--json',
+      ]);
+      const adminGrants = (grantsRes.json?.result?.records || []).filter(
+        (rec) => rec.Parent?.Profile?.Name === 'System Administrator'
+      );
+      if (adminGrants.length > 0) {
+        const names = adminGrants
+          .map((rec) => rec.SetupEntity?.DeveloperName || rec.Id)
+          .join(', ');
+        issues.push(
+          `System Administrator still holds CheckR bypass/audit profile grant(s): ${names}.`
+        );
+      }
     }
   }
 

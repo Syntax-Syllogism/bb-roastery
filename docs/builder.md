@@ -68,9 +68,12 @@ assignments for the selected scope, then runs steps 6 to 8 again.
   `Sales_Team` group, and the `Support_Cases` queue. The layer does not install
   `warden-base`.
 - Data: 40 wholesale region accounts with `bb-wdn-` keys.
-- Users: `Maya Chen` and `Alex Kim` are created when free Salesforce licenses
-  are available. A user is skipped with a message if licenses are short.
-  If a user with the suffixed username already exists, the seed reuses it.
+- Users: `Maya Chen` and `Alex Kim` are created via `User` record creation
+  (using the resolved `ProfileId` and org locale/timezone defaults, so it works
+  on both scratch orgs and Developer Edition orgs) when free Salesforce
+  licenses are available. A user is skipped with a message if licenses are
+  short. If a user with the suffixed username already exists, the seed reuses
+  it.
 - Assignment reconciliation: on every `--with warden` run, the seed ensures the
   intended permission sets and groups on `Maya Chen` and `Alex Kim`, and
   removes drifted Warden assignments (such as `Reports_Viewer` on Maya) so the
@@ -82,31 +85,43 @@ assignments for the selected scope, then runs steps 6 to 8 again.
   reuses it when it is already installed.
 - Metadata: `AccountChecklistTrigger` (before insert and update), `BB_Credit_Vetting`,
   and `BB_Credit_Officer`.
-- Profile grant isolation:
-  - When this demo installs the CheckR package fresh, it removes only the
-    `System Administrator` profile's `SetupEntityAccess` grants for
-    `CKR_BypassGate` and `CKR_Audit_Maintenance`, records them in
-    `.sf/bb-demo-checkr-state-<orgId>.json`, and assigns `CKR_Admin` to the
-    connecting user if not already assigned (propagating any failure). Other
-    profiles' grants are preserved untouched.
+- Profile grant isolation and crash recovery:
+  - Before installing the CheckR package, the builder writes ownership state to
+    `.sf/bb-demo-checkr-state-<orgId>.json` (`installOwner: "bb-demo"`,
+    `installStatus: "installing"` -> `"installed"` -> `"configured"`).
+  - Before assigning `CKR_Admin` to any connecting user or deleting any
+    `System Administrator` `SetupEntityAccess` grants for `CKR_BypassGate` and
+    `CKR_Audit_Maintenance`, the builder persists the intended changes
+    (`addedCkrAdminUsers`, `removedGrants`) to the state file.
+  - On retry after an interrupted install, deploy, assignment, or grant
+    deletion, the builder resumes demo-owned reconciliation, deletes any
+    remaining `System Administrator` grants, and verifies none remain before
+    marking `installStatus: "configured"`. Other profiles' grants are
+    preserved untouched.
   - When CheckR was already installed outside this demo (no state file exists),
     no profile grants are removed and `CKR_Admin` is not modified.
-  - Use `restoreCheckrState()` from `scripts/lib/seed.mjs` if you want to
-    restore the recorded grants and remove the demo-added `CKR_Admin`
-    assignment.
-- Users: creates `Priya Shah` (Salesforce Platform license, when one is free),
-  with `CKR_User` and `BB_Credit_Officer`.
+  - Use `restoreCheckrState()` from `scripts/lib/seed.mjs` to restore the
+    recorded grants and remove `CKR_Admin` from all users in
+    `addedCkrAdminUsers`. The state file is removed only after restoration
+    succeeds.
+- Users: creates `Priya Shah` via `User` record creation (Salesforce Platform
+  license, when one is free; compatible with both scratch orgs and Developer
+  Edition orgs), with `CKR_User` and `BB_Credit_Officer`.
 - Seed Apex (`layers/checkr/apex/seed.apex`):
   - Resolves `Alex Kim` strictly by the org-suffixed demo username
     (`alex.<suffix>@brewtiful-beans.example`). If absent, logs it and assigns
     the seeded demo accounts to the running user.
+  - Stamps created `Wholesale Buyer Onboarding` templates with the ownership
+    marker `[bb-demo:wholesale-buyer-onboarding]` in `CKR_Description__c`. Both
+    `seedCheckrLayer` and `seed.apex` refuse same-name template collisions
+    lacking this marker before modifying, publishing, or activating anything.
   - Sets `Type` and `OwnerId` on four core accounts: Copper Kettle Coffee and
     Harbor Roasters become `Customer - Direct`; Daily Grind Café Group and
     Morning Ritual Cafés become `Prospect`. Brewtiful Beans HQ is not changed.
-  - Reconciles the `Wholesale Buyer Onboarding` template and published v1
-    independently from the checklist instance. When updating accounts while the
-    demo-owned template is active, temporarily pauses only that template inside
-    a `try/finally` block and restores `CKR_Active__c = true`.
+  - Reconciles the demo-owned `Wholesale Buyer Onboarding` template and
+    published v1 independently from the checklist instance. When updating
+    accounts while the demo-owned template is active, temporarily pauses only
+    that template inside a `try/finally` block and restores `CKR_Active__c = true`.
   - Creates the `Wholesale Buyer Onboarding` checklist instance on the current
     `Daily Grind Café Group` (`bb-acct-daily-grind`) account if one is missing.
 
@@ -128,11 +143,14 @@ username when you pass a user definition to `sf warden`.
 exact `Demo_Key__c` lists (never a broad prefix query):
 
 - Always (core scope): the 60 core `Gift_Subscription__c` records and 5 core
-  `Account` records.
+  `Account` records. If CheckR is installed and any `CKR_ChecklistInstance__c`
+  references `Daily Grind Café Group` (`bb-acct-daily-grind`), a core-only
+  `--reset` stops before deleting anything and asks you to re-run with
+  `--with checkr` (or remove non-demo instances first).
 - With `--with warden`: also the 40 Warden `Account` records and the Warden
   permission set / group assignments on `Maya Chen` and `Alex Kim`. A core-only
   `--reset` leaves Warden accounts and user assignments untouched.
-- With `--with checkr`: also the `Wholesale_Buyer_Onboarding`
+- With `--with checkr`: also the demo-owned `Wholesale_Buyer_Onboarding`
   `CKR_ChecklistInstance__c` record(s) linked to `Daily Grind Café Group` and
   `Priya Shah`'s CheckR permission set assignments. Reseeding then recreates
   the checklist instance on the new `Daily Grind Café Group` record.
@@ -161,4 +179,6 @@ removals and `CKR_Admin` assignment if needed.
   `Reports_Viewer`; Alex holds `Sales_Console` and `Reports_Viewer`.
 - With `--with checkr`, the `Wholesale Buyer Onboarding` template exists, a
   checklist instance exists on `Daily Grind Café Group`, and (when CheckR is
-  demo-managed) the connecting user holds `CKR_Admin`.
+  demo-managed) the connecting user holds `CKR_Admin` and no
+  `System Administrator` grant for `CKR_BypassGate` or `CKR_Audit_Maintenance`
+  remains enabled.

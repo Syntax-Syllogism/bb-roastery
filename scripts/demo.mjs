@@ -1,6 +1,8 @@
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  CHECKR_PACKAGE_VERSION_ID,
   SUPPORTED_LAYERS,
   assignPermissionSet,
   confirmCreate,
@@ -9,10 +11,19 @@ import {
   deployMetadata,
   getOrgInfo,
   installCheckrPackage,
+  isPackageInstalled,
   preflightCreateScratchOrg,
   runSf,
 } from './lib/org.mjs';
-import { resetDemoData, seedCheckrLayer, seedCore, seedWardenLayer } from './lib/seed.mjs';
+import {
+  getCheckrStatePath,
+  markCheckrPackageInstalled,
+  recordCheckrInstallIntent,
+  resetDemoData,
+  seedCheckrLayer,
+  seedCore,
+  seedWardenLayer,
+} from './lib/seed.mjs';
 import { verifyOrg } from './lib/verify.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -73,6 +84,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const log = deps.log || console.log;
   const input = deps.input || process.stdin;
   const output = deps.output || process.stdout;
+  const stateDir = deps.stateDir;
   const opts = parseArgs(argv);
 
   const scratchDefPath = join(REPO_ROOT, 'config/project-scratch-def.json');
@@ -130,7 +142,25 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       deployMetadata(opts.org, join(REPO_ROOT, 'layers/warden/force-app'), { runSfFn });
     }
     if (opts.with.includes('checkr')) {
-      checkrJustInstalled = installCheckrPackage(opts.org, { runSfFn, log });
+      const checkrStatePath = getCheckrStatePath(REPO_ROOT, orgInfo.orgId, stateDir);
+      const hadCheckrState = existsSync(checkrStatePath);
+      const alreadyInstalled = isPackageInstalled(opts.org, CHECKR_PACKAGE_VERSION_ID, { runSfFn });
+      if (!alreadyInstalled) {
+        recordCheckrInstallIntent(orgInfo.orgId, {
+          repoRoot: REPO_ROOT,
+          adminUsername: orgInfo.username,
+          stateDir,
+        });
+        checkrJustInstalled = installCheckrPackage(opts.org, { runSfFn, log });
+        markCheckrPackageInstalled(orgInfo.orgId, { repoRoot: REPO_ROOT, stateDir });
+      } else if (hadCheckrState) {
+        log(`CheckR layer package: unlocked package version ${CHECKR_PACKAGE_VERSION_ID} (admins-only access).`);
+        log('CheckR package already installed; resuming demo-managed setup.');
+        markCheckrPackageInstalled(orgInfo.orgId, { repoRoot: REPO_ROOT, stateDir });
+      } else {
+        log(`CheckR layer package: unlocked package version ${CHECKR_PACKAGE_VERSION_ID} (admins-only access).`);
+        log('CheckR package already installed; skipping.');
+      }
       log('CheckR layer: deploying AccountChecklistTrigger shim and BB_Credit_Officer.');
       deployMetadata(opts.org, join(REPO_ROOT, 'layers/checkr/force-app'), { runSfFn });
     }
@@ -157,6 +187,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       repoRoot: REPO_ROOT,
       adminUsername: orgInfo.username,
       checkrJustInstalled,
+      stateDir,
       runSfFn,
       log,
     });

@@ -3,6 +3,8 @@
 // Daily Grind checklist on top of the core accounts without duplicating or
 // deleting org samples. Resolves only the org-suffixed demo Alex Kim username.
 String developerName = 'Wholesale_Buyer_Onboarding';
+String demoMarker = '[bb-demo:wholesale-buyer-onboarding]';
+String demoDescription = 'No beans ship on credit until the buyer is vetted. ' + demoMarker;
 
 String orgIdClean = String.valueOf(UserInfo.getOrganizationId())
   .replaceAll('[^a-zA-Z0-9]', '')
@@ -43,7 +45,7 @@ for (Account acct : coreAccounts) {
 
 // Reconcile the template and published version independently from checklist instances.
 List<CKR_ChecklistTemplate__c> existingTemplates = [
-  SELECT Id, CKR_Active__c
+  SELECT Id, CKR_Active__c, CKR_Description__c
   FROM CKR_ChecklistTemplate__c
   WHERE CKR_DeveloperName__c = :developerName
   LIMIT 1
@@ -56,13 +58,22 @@ if (existingTemplates.isEmpty()) {
     CKR_DeveloperName__c = developerName,
     CKR_SupportedObjectDeveloperName__c = 'Account',
     CKR_TargetObjectApiName__c = 'Account',
-    CKR_Description__c = 'No beans ship on credit until the buyer is vetted.',
+    CKR_Description__c = demoDescription,
     CKR_Active__c = true
   );
   insert template;
   templateCreated = true;
 } else {
   template = existingTemplates[0];
+  Boolean isDemoOwned = template.CKR_Description__c != null
+    && template.CKR_Description__c.contains(demoMarker);
+  if (!isDemoOwned) {
+    throw new IllegalArgumentException(
+      'CheckR template collision: "' + developerName
+        + '" already exists and is not owned by Brewtiful Beans demo (missing marker '
+        + demoMarker + '). Refusing to modify, publish, or activate it.'
+    );
+  }
 }
 
 List<CKR_ChecklistTemplateVersion__c> publishedVersions = [

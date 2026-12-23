@@ -1,9 +1,21 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assignPermissionSet, getFreeLicenses, queryUserId, runSf, suffixedUsername } from './org.mjs';
+import {
+  CHECKR_PACKAGE_VERSION_ID,
+  assignPermissionSet,
+  deriveOrgSuffix,
+  getFreeLicenses,
+  hasPermissionSetAssignment,
+  isPackageInstalled,
+  queryUserId,
+  runSf,
+  suffixedUsername,
+} from './org.mjs';
 
 export const DEMO_KEY_PREFIX = 'bb-';
+export const CHECKR_TEMPLATE_DEVELOPER_NAME = 'Wholesale_Buyer_Onboarding';
+export const CHECKR_DEMO_TEMPLATE_MARKER = '[bb-demo:wholesale-buyer-onboarding]';
 
 const WARDEN_USER_SPECS = {
   Maya: {
@@ -270,6 +282,51 @@ export function seedCore(alias, { repoRoot, baseDate = new Date(), includeWarden
   };
 }
 
+function formatSfRecordValue(value) {
+  const str = String(value);
+  if (str === '' || /[\s'"&()<>|;=]/.test(str)) {
+    return `'${str.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+  }
+  return str;
+}
+
+function queryProfileId(alias, profileName, { runSfFn = runSf } = {}) {
+  const safeName = String(profileName).replace(/'/g, "\\'");
+  const res = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    `SELECT Id FROM Profile WHERE Name = '${safeName}' LIMIT 1`,
+    '--json',
+  ]);
+  const profileId = res.json?.result?.records?.[0]?.Id;
+  if (!profileId) {
+    throw new Error(`Profile "${profileName}" not found.`);
+  }
+  return profileId;
+}
+
+function queryOrgUserDefaults(alias, { runSfFn = runSf } = {}) {
+  const res = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    'SELECT DefaultLocaleSidKey, LanguageLocaleKey, TimeZoneSidKey FROM Organization LIMIT 1',
+    '--json',
+  ]);
+  const org = res.json?.result?.records?.[0] || {};
+  return {
+    localeSidKey: org.DefaultLocaleSidKey || 'en_US',
+    languageLocaleKey: org.LanguageLocaleKey || 'en_US',
+    timeZoneSidKey: org.TimeZoneSidKey || 'America/Los_Angeles',
+    emailEncodingKey: 'UTF-8',
+  };
+}
+
 function ensureUser(alias, userDef, orgId, { runSfFn = runSf, log = console.log } = {}) {
   const username = suffixedUsername(userDef.Username, orgId);
   const existingId = queryUserId(alias, username, { runSfFn });
@@ -278,25 +335,52 @@ function ensureUser(alias, userDef, orgId, { runSfFn = runSf, log = console.log 
     return { id: existingId, username, created: false };
   }
 
-  const dir = mkdtempSync(join(tmpdir(), 'bb-demo-user-'));
-  const filePath = join(dir, 'user.json');
-  try {
-    const payload = {
-      FirstName: userDef.FirstName,
-      LastName: userDef.LastName,
-      Alias: userDef.Alias,
-      Email: userDef.Email,
-      Username: username,
-      Title: userDef.Title,
-      profileName: userDef.profileName || userDef.ProfileName,
-      generatePassword: false,
-    };
-    writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf8');
-    runSfFn(['org', 'create', 'user', '--target-org', alias, '--definition-file', filePath, '--json']);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  const profileName = userDef.profileName || userDef.ProfileName;
+  if (!profileName) {
+    throw new Error(`User definition for ${username} is missing ProfileName.`);
   }
-  const id = queryUserId(alias, username, { runSfFn });
+  const profileId = queryProfileId(alias, profileName, { runSfFn });
+  const defaults = queryOrgUserDefaults(alias, { runSfFn });
+  const suffix = deriveOrgSuffix(orgId);
+  const communityNickname = `${String(userDef.Alias || userDef.LastName || 'user')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toLowerCase()}.${suffix}`.slice(0, 40);
+
+  const fields = {
+    FirstName: userDef.FirstName,
+    LastName: userDef.LastName,
+    Alias: userDef.Alias,
+    Email: userDef.Email,
+    Username: username,
+    Title: userDef.Title,
+    ProfileId: profileId,
+    CommunityNickname: communityNickname,
+    TimeZoneSidKey: defaults.timeZoneSidKey,
+    LocaleSidKey: defaults.localeSidKey,
+    EmailEncodingKey: defaults.emailEncodingKey,
+    LanguageLocaleKey: defaults.languageLocaleKey,
+    IsActive: true,
+  };
+  const values = Object.entries(fields)
+    .filter(([, val]) => val !== undefined && val !== null && val !== '')
+    .map(([key, val]) => `${key}=${typeof val === 'boolean' ? String(val) : formatSfRecordValue(val)}`)
+    .join(' ');
+
+  // Use direct User record creation so provisioning works in both scratch orgs
+  // and Developer Edition orgs (sf org create user is scratch-only).
+  const createRes = runSfFn([
+    'data',
+    'create',
+    'record',
+    '--sobject',
+    'User',
+    '--values',
+    values,
+    '--target-org',
+    alias,
+    '--json',
+  ]);
+  const id = createRes.json?.result?.id || queryUserId(alias, username, { runSfFn });
   if (!id) {
     throw new Error(`Created user ${username} could not be queried back.`);
   }
@@ -488,7 +572,7 @@ export function seedWardenLayer(alias, orgId, { repoRoot, runSfFn = runSf, log =
   return { usersSkipped: false, users, reconciled };
 }
 
-function getCheckrStatePath(repoRoot, orgId, stateDir) {
+export function getCheckrStatePath(repoRoot, orgId, stateDir) {
   const safeOrgId = String(orgId || '').replace(/[^a-zA-Z0-9]/g, '');
   const baseDir = stateDir || join(repoRoot, '.sf');
   return join(baseDir, `bb-demo-checkr-state-${safeOrgId}.json`);
@@ -506,6 +590,94 @@ function writeCheckrState(stateFilePath, state) {
   writeFileSync(stateFilePath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
 }
 
+function grantKey(grant) {
+  return `${grant.parentId}:${grant.setupEntityId}`;
+}
+
+function getTrackedAdminUsers(state) {
+  const users = [];
+  if (Array.isArray(state?.addedCkrAdminUsers)) {
+    for (const u of state.addedCkrAdminUsers) {
+      if (u && !users.includes(u)) {
+        users.push(u);
+      }
+    }
+  }
+  if (state?.assignedCkrAdmin && state?.adminUsername && !users.includes(state.adminUsername)) {
+    users.push(state.adminUsername);
+  }
+  return users;
+}
+
+export function recordCheckrInstallIntent(orgId, { repoRoot, adminUsername = null, stateDir } = {}) {
+  const stateFilePath = getCheckrStatePath(repoRoot, orgId, stateDir);
+  const existing = readCheckrState(stateFilePath);
+  if (existing) {
+    return existing;
+  }
+  const state = {
+    orgId,
+    installOwner: 'bb-demo',
+    installStatus: 'installing',
+    adminUsername: adminUsername || null,
+    assignedCkrAdmin: false,
+    addedCkrAdminUsers: [],
+    removedGrants: [],
+    grantsReconciled: false,
+  };
+  writeCheckrState(stateFilePath, state);
+  return state;
+}
+
+export function markCheckrPackageInstalled(orgId, { repoRoot, stateDir } = {}) {
+  const stateFilePath = getCheckrStatePath(repoRoot, orgId, stateDir);
+  const state = readCheckrState(stateFilePath);
+  if (!state) {
+    return null;
+  }
+  if (state.installStatus === 'installing') {
+    state.installStatus = 'installed';
+    writeCheckrState(stateFilePath, state);
+  }
+  return state;
+}
+
+function queryCheckrProfileGrants(alias, { runSfFn = runSf } = {}) {
+  const res = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    "SELECT Id, ParentId, Parent.Profile.Name, SetupEntityId, SetupEntity.DeveloperName FROM SetupEntityAccess WHERE Parent.IsOwnedByProfile = true AND SetupEntityId IN (SELECT Id FROM CustomPermission WHERE DeveloperName IN ('CKR_BypassGate', 'CKR_Audit_Maintenance'))",
+    '--json',
+  ]);
+  return res.json?.result?.records || [];
+}
+
+function assertCheckrTemplateOwnership(alias, { runSfFn = runSf } = {}) {
+  const res = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    `SELECT Id, CKR_Active__c, CKR_Description__c FROM CKR_ChecklistTemplate__c WHERE CKR_DeveloperName__c = '${CHECKR_TEMPLATE_DEVELOPER_NAME}' LIMIT 1`,
+    '--json',
+  ]);
+  const existing = res.json?.result?.records?.[0];
+  if (!existing) {
+    return;
+  }
+  const desc = String(existing.CKR_Description__c || '');
+  if (!desc.includes(CHECKR_DEMO_TEMPLATE_MARKER)) {
+    throw new Error(
+      `CheckR template collision: "${CHECKR_TEMPLATE_DEVELOPER_NAME}" already exists and is not owned by Brewtiful Beans demo ` +
+        `(missing marker ${CHECKR_DEMO_TEMPLATE_MARKER}). Refusing to modify, publish, or activate it.`
+    );
+  }
+}
+
 export function restoreCheckrState(
   alias,
   orgId,
@@ -514,7 +686,7 @@ export function restoreCheckrState(
   const stateFilePath = getCheckrStatePath(repoRoot, orgId, stateDir);
   const state = readCheckrState(stateFilePath);
   if (!state) {
-    return { restoredGrants: 0, removedCkrAdmin: false };
+    return { restoredGrants: 0, removedCkrAdmin: false, removedCkrAdminCount: 0, removedCkrAdminUsers: [] };
   }
 
   let restoredGrants = 0;
@@ -545,17 +717,30 @@ export function restoreCheckrState(
     }
   }
 
-  let removedCkrAdmin = false;
-  if (state.assignedCkrAdmin && state.adminUsername) {
-    const adminId = queryUserId(alias, state.adminUsername, { runSfFn });
+  const removedCkrAdminUsers = [];
+  let removedCkrAdminCount = 0;
+  for (const username of getTrackedAdminUsers(state)) {
+    const adminId = queryUserId(alias, username, { runSfFn });
     if (adminId) {
-      removedCkrAdmin = removePermissionSetAssignment(alias, adminId, 'CKR_Admin', { runSfFn }) > 0;
+      const removed = removePermissionSetAssignment(alias, adminId, 'CKR_Admin', { runSfFn });
+      if (removed > 0) {
+        removedCkrAdminCount += removed;
+        removedCkrAdminUsers.push(username);
+      }
     }
   }
 
   rmSync(stateFilePath, { force: true });
-  log(`Restored ${restoredGrants} CheckR profile grant(s)${removedCkrAdmin ? ' and removed demo-added CKR_Admin' : ''}.`);
-  return { restoredGrants, removedCkrAdmin };
+  log(
+    `Restored ${restoredGrants} CheckR profile grant(s)` +
+      `${removedCkrAdminCount > 0 ? ` and removed demo-added CKR_Admin from ${removedCkrAdminUsers.join(', ')}` : ''}.`
+  );
+  return {
+    restoredGrants,
+    removedCkrAdmin: removedCkrAdminCount > 0,
+    removedCkrAdminCount,
+    removedCkrAdminUsers,
+  };
 }
 
 export function seedCheckrLayer(
@@ -563,78 +748,133 @@ export function seedCheckrLayer(
   orgId,
   { repoRoot, adminUsername, checkrJustInstalled = false, stateDir, runSfFn = runSf, log = console.log } = {}
 ) {
+  // Refuse colliding same-name templates before mutating grants, assignments, users, or Apex data.
+  assertCheckrTemplateOwnership(alias, { runSfFn });
+
   const stateFilePath = getCheckrStatePath(repoRoot, orgId, stateDir);
-  const existingState = readCheckrState(stateFilePath);
+  let state = readCheckrState(stateFilePath);
   let checkrManaged = false;
 
-  if (checkrJustInstalled) {
-    // Only remove System Administrator's default grants from a fresh CheckR install
-    // performed by this demo, and save them so they can be restored.
-    const grantsRes = runSfFn([
-      'data',
-      'query',
-      '--target-org',
-      alias,
-      '--query',
-      "SELECT Id, ParentId, Parent.Profile.Name, SetupEntityId, SetupEntity.DeveloperName FROM SetupEntityAccess WHERE Parent.IsOwnedByProfile = true AND SetupEntityId IN (SELECT Id FROM CustomPermission WHERE DeveloperName IN ('CKR_BypassGate', 'CKR_Audit_Maintenance'))",
-      '--json',
-    ]);
-    const allGrants = grantsRes.json?.result?.records || [];
+  if (checkrJustInstalled && !state) {
+    state = {
+      orgId,
+      installOwner: 'bb-demo',
+      installStatus: 'installed',
+      adminUsername: adminUsername || null,
+      assignedCkrAdmin: false,
+      addedCkrAdminUsers: [],
+      removedGrants: [],
+      grantsReconciled: false,
+    };
+    writeCheckrState(stateFilePath, state);
+  }
+
+  if (state) {
+    checkrManaged = true;
+    const trackedUsers = getTrackedAdminUsers(state);
+    state.addedCkrAdminUsers = trackedUsers;
+    if (!Array.isArray(state.removedGrants)) {
+      state.removedGrants = [];
+    }
+
+    // 1. Record intended CKR_Admin assignment BEFORE mutating so interrupted runs
+    // and additional connecting users remain tracked for restoreCheckrState().
+    const targetAdmin = adminUsername || state.adminUsername;
+    if (targetAdmin && !hasPermissionSetAssignment(alias, targetAdmin, 'CKR_Admin', { runSfFn })) {
+      if (!state.addedCkrAdminUsers.includes(targetAdmin)) {
+        state.addedCkrAdminUsers.push(targetAdmin);
+      }
+      if (!state.adminUsername) {
+        state.adminUsername = targetAdmin;
+      }
+      state.assignedCkrAdmin = true;
+      writeCheckrState(stateFilePath, state);
+      assignPermissionSet(alias, 'CKR_Admin', {
+        username: targetAdmin,
+        onBehalfOf: state.adminUsername && targetAdmin !== state.adminUsername ? targetAdmin : undefined,
+        runSfFn,
+      });
+    }
+
+    // 2. Reconcile System Administrator bypass/audit grants with pre-mutation bookkeeping.
+    const allGrants = queryCheckrProfileGrants(alias, { runSfFn });
     const adminGrants = allGrants.filter((rec) => rec.Parent?.Profile?.Name === 'System Administrator');
     const otherGrants = allGrants.filter((rec) => rec.Parent?.Profile?.Name !== 'System Administrator');
 
-    if (otherGrants.length > 0) {
+    if (otherGrants.length > 0 && state.grantsReconciled !== true) {
       log(
         `Preserving ${otherGrants.length} non-System Administrator CheckR profile grant(s).`
       );
     }
 
-    const removedGrants = adminGrants.map((rec) => ({
-      parentId: rec.ParentId,
-      profileName: rec.Parent?.Profile?.Name || 'System Administrator',
-      setupEntityId: rec.SetupEntityId,
-      developerName: rec.SetupEntity?.DeveloperName || null,
-    }));
+    const trackedGrantKeys = new Set(state.removedGrants.map(grantKey));
+    const targetGrants =
+      state.grantsReconciled === true
+        ? adminGrants.filter((rec) => trackedGrantKeys.has(grantKey({ parentId: rec.ParentId, setupEntityId: rec.SetupEntityId })))
+        : adminGrants;
 
-    const assignedCkrAdmin = assignPermissionSet(alias, 'CKR_Admin', {
-      username: adminUsername,
-      runSfFn,
-    });
+    if (targetGrants.length > 0) {
+      let stateChanged = false;
+      for (const rec of targetGrants) {
+        const entry = {
+          parentId: rec.ParentId,
+          profileName: rec.Parent?.Profile?.Name || 'System Administrator',
+          setupEntityId: rec.SetupEntityId,
+          developerName: rec.SetupEntity?.DeveloperName || null,
+        };
+        const key = grantKey(entry);
+        if (!trackedGrantKeys.has(key)) {
+          state.removedGrants.push(entry);
+          trackedGrantKeys.add(key);
+          stateChanged = true;
+        }
+      }
+      if (stateChanged || state.grantsReconciled !== false) {
+        state.grantsReconciled = false;
+        writeCheckrState(stateFilePath, state);
+      }
 
-    writeCheckrState(stateFilePath, {
-      orgId,
-      adminUsername: adminUsername || null,
-      assignedCkrAdmin,
-      removedGrants,
-    });
-
-    for (const rec of adminGrants) {
-      runSfFn([
-        'data',
-        'delete',
-        'record',
-        '--sobject',
-        'SetupEntityAccess',
-        '--record-id',
-        rec.Id,
-        '--target-org',
-        alias,
-        '--json',
-      ]);
-    }
-    if (adminGrants.length > 0) {
+      for (const rec of targetGrants) {
+        runSfFn([
+          'data',
+          'delete',
+          'record',
+          '--sobject',
+          'SetupEntityAccess',
+          '--record-id',
+          rec.Id,
+          '--target-org',
+          alias,
+          '--json',
+        ]);
+      }
       log(
-        `Removed ${adminGrants.length} System Administrator CheckR grant(s) and recorded them in ${stateFilePath}.`
+        `Removed ${targetGrants.length} System Administrator CheckR grant(s) and recorded them in ${stateFilePath}.`
       );
     }
-    checkrManaged = true;
-  } else if (existingState) {
-    // CheckR was previously installed by this demo; ensure CKR_Admin without touching grants.
-    assignPermissionSet(alias, 'CKR_Admin', {
-      username: adminUsername || existingState.adminUsername,
-      runSfFn,
-    });
-    checkrManaged = true;
+
+    // 3. Verify intended grant state before marking CheckR configuration complete.
+    const remainingAdminGrants = queryCheckrProfileGrants(alias, { runSfFn }).filter(
+      (rec) => rec.Parent?.Profile?.Name === 'System Administrator'
+    );
+    const blockingRemaining =
+      state.grantsReconciled === true
+        ? remainingAdminGrants.filter((rec) =>
+            trackedGrantKeys.has(grantKey({ parentId: rec.ParentId, setupEntityId: rec.SetupEntityId }))
+          )
+        : remainingAdminGrants;
+    if (blockingRemaining.length > 0) {
+      const names = blockingRemaining.map((rec) => rec.SetupEntity?.DeveloperName || rec.Id).join(', ');
+      throw new Error(
+        `CheckR grant reconciliation failed: System Administrator still holds ${names}.`
+      );
+    }
+
+    if (state.grantsReconciled !== true || state.installStatus !== 'configured') {
+      state.grantsReconciled = true;
+      state.installStatus = 'configured';
+      writeCheckrState(stateFilePath, state);
+    }
   } else {
     log(
       'CheckR package was already installed outside this demo; leaving existing profile grants and CKR_Admin assignments untouched.'
@@ -734,11 +974,15 @@ function deleteDemoCheckrInstances(alias, { runSfFn = runSf } = {}) {
     '--target-org',
     alias,
     '--query',
-    `SELECT Id FROM CKR_ChecklistInstance__c WHERE CKR_ParentObjectApiName__c = 'Account' AND CKR_ParentRecordId__c = '${dailyGrindId}' AND CKR_ChecklistTemplate__r.CKR_DeveloperName__c = 'Wholesale_Buyer_Onboarding'`,
+    `SELECT Id, CKR_ChecklistTemplate__r.CKR_Description__c FROM CKR_ChecklistInstance__c WHERE CKR_ParentObjectApiName__c = 'Account' AND CKR_ParentRecordId__c = '${dailyGrindId}' AND CKR_ChecklistTemplate__r.CKR_DeveloperName__c = '${CHECKR_TEMPLATE_DEVELOPER_NAME}'`,
     '--json',
   ]);
   let deleted = 0;
   for (const rec of res.json?.result?.records || []) {
+    const desc = String(rec.CKR_ChecklistTemplate__r?.CKR_Description__c || '');
+    if (!desc.includes(CHECKR_DEMO_TEMPLATE_MARKER)) {
+      continue;
+    }
     runSfFn([
       'data',
       'delete',
@@ -754,6 +998,43 @@ function deleteDemoCheckrInstances(alias, { runSfFn = runSf } = {}) {
     deleted++;
   }
   return deleted;
+}
+
+function assertNoDependentCheckrInstances(alias, { runSfFn = runSf } = {}) {
+  if (!isPackageInstalled(alias, CHECKR_PACKAGE_VERSION_ID, { runSfFn })) {
+    return;
+  }
+  const acctIds = queryAccountIdsByDemoKey(alias, ['bb-acct-daily-grind'], { runSfFn });
+  const dailyGrindId = acctIds.get('bb-acct-daily-grind');
+  if (!dailyGrindId) {
+    return;
+  }
+  const res = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    `SELECT Id, CKR_ChecklistTemplate__r.CKR_DeveloperName__c, CKR_ChecklistTemplate__r.CKR_Description__c FROM CKR_ChecklistInstance__c WHERE CKR_ParentObjectApiName__c = 'Account' AND CKR_ParentRecordId__c = '${dailyGrindId}'`,
+    '--json',
+  ]);
+  const instances = res.json?.result?.records || [];
+  if (instances.length === 0) {
+    return;
+  }
+  const nonDemo = instances.filter(
+    (rec) => !String(rec.CKR_ChecklistTemplate__r?.CKR_Description__c || '').includes(CHECKR_DEMO_TEMPLATE_MARKER)
+  );
+  if (nonDemo.length > 0) {
+    throw new Error(
+      `Refusing core-only --reset because ${nonDemo.length} non-demo CheckR checklist instance(s) reference ` +
+        'Daily Grind Café Group (bb-acct-daily-grind). Remove or reparent those instances before resetting core accounts.'
+    );
+  }
+  throw new Error(
+    `Refusing core-only --reset because ${instances.length} CheckR checklist instance(s) depend on ` +
+      'Daily Grind Café Group (bb-acct-daily-grind). Re-run with --with checkr to reset and recreate the checklist instance.'
+  );
 }
 
 function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfFn = runSf } = {}) {
@@ -849,6 +1130,10 @@ export function resetDemoData(alias, orgId, { repoRoot, layers = [], runSfFn = r
     accountKeys.push(...wardenAccounts.map((a) => a.Demo_Key__c));
   }
   const subKeys = coreSubs.map((s) => s.Demo_Key__c);
+
+  if (!layers.includes('checkr')) {
+    assertNoDependentCheckrInstances(alias, { runSfFn });
+  }
 
   const deletedCheckrInstances = layers.includes('checkr')
     ? deleteDemoCheckrInstances(alias, { runSfFn })

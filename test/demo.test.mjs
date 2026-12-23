@@ -17,7 +17,12 @@ import {
   suffixedUsername,
 } from '../scripts/lib/org.mjs';
 import {
+  CHECKR_DEMO_TEMPLATE_MARKER,
+  CHECKR_TEMPLATE_DEVELOPER_NAME,
   assertDemoKeyRecord,
+  getCheckrStatePath,
+  markCheckrPackageInstalled,
+  recordCheckrInstallIntent,
   resolveDateOffset,
   restoreCheckrState,
   seedCheckrLayer,
@@ -89,6 +94,12 @@ function makeFakeSf({
     groups: [
       { Id: '00G000000000001AAA', DeveloperName: 'Sales_Team' },
       { Id: '00G000000000002AAA', DeveloperName: 'Support_Cases' },
+    ],
+    profiles: [
+      { Id: '00e000000000001AAA', Name: 'System Administrator' },
+      { Id: '00e000000000002AAA', Name: 'BB Seasonal' },
+      { Id: '00e000000000003AAA', Name: 'Standard Platform User' },
+      { Id: '00e000000000004AAA', Name: 'Standard User' },
     ],
     accounts: [...initialAccounts],
     subscriptions: [...initialSubscriptions],
@@ -211,13 +222,47 @@ function parseEq(query, fieldPattern) {
 
 function parseKv(text) {
   const map = {};
-  for (const part of String(text || '').trim().split(/\\s+/)) {
-    const idx = part.indexOf('=');
-    if (idx > 0) {
-      map[part.slice(0, idx)] = part.slice(idx + 1);
+  const input = String(text || '');
+  let i = 0;
+  while (i < input.length) {
+    while (i < input.length && /\\s/.test(input[i])) i++;
+    if (i >= input.length) break;
+    const eq = input.indexOf('=', i);
+    if (eq === -1) break;
+    const key = input.slice(i, eq);
+    i = eq + 1;
+    let val = '';
+    if (input[i] === "'") {
+      i++;
+      while (i < input.length) {
+        if (input[i] === '\\\\' && i + 1 < input.length) {
+          val += input[i + 1];
+          i += 2;
+        } else if (input[i] === "'") {
+          i++;
+          break;
+        } else {
+          val += input[i];
+          i++;
+        }
+      }
+    } else {
+      while (i < input.length && !/\\s/.test(input[i])) {
+        val += input[i];
+        i++;
+      }
     }
+    map[key] = val;
   }
   return map;
+}
+
+function findProfileById(id) {
+  return state.profiles.find((p) => p.Id === id) || null;
+}
+
+function findProfileByName(name) {
+  return state.profiles.find((p) => p.Name === name) || null;
 }
 
 function findUserById(id) {
@@ -321,6 +366,10 @@ if (args[0] === 'package' && args[1] === 'install') {
 }
 
 if (args[0] === 'org' && args[1] === 'create' && args[2] === 'user') {
+  const isScratch = state.orgRecord.IsSandbox === true && Boolean(state.orgRecord.TrialExpirationDate);
+  if (!isScratch) {
+    fail('You can only create users in a scratch org. (error.nonScratchOrg)');
+  }
   const def = JSON.parse(entry.definitionContent || '{}');
   if (!def.Username) fail('Missing Username in user definition');
   if (findUserByUsername(def.Username)) fail('Duplicate username: ' + def.Username);
@@ -378,7 +427,26 @@ if (args[0] === 'data' && args[1] === 'query') {
   const q = flag('--query') || '';
 
   if (/FROM Organization\\b/i.test(q)) {
-    out({ status: 0, result: { records: [state.orgRecord] } });
+    out({
+      status: 0,
+      result: {
+        records: [
+          {
+            ...state.orgRecord,
+            DefaultLocaleSidKey: 'en_US',
+            LanguageLocaleKey: 'en_US',
+            TimeZoneSidKey: 'America/Los_Angeles',
+          },
+        ],
+      },
+    });
+  }
+
+  if (/FROM Profile\\b/i.test(q)) {
+    const profileName = parseEq(q, 'Name');
+    if (!profileName) fail('Unexpected Profile query: ' + q);
+    const p = findProfileByName(profileName);
+    out({ status: 0, result: { records: p ? [{ Id: p.Id, Name: p.Name }] : [] } });
   }
 
   if (/FROM UserLicense\\b/i.test(q)) {
@@ -526,7 +594,16 @@ if (args[0] === 'data' && args[1] === 'query') {
       const tpl = state.templates.find((t) => t.CKR_DeveloperName__c === tplDevName);
       recs = tpl ? recs.filter((i) => i.CKR_ChecklistTemplate__c === tpl.Id) : [];
     }
-    out({ status: 0, result: { records: recs } });
+    const enriched = recs.map((i) => {
+      const tpl = state.templates.find((t) => t.Id === i.CKR_ChecklistTemplate__c);
+      return {
+        ...i,
+        CKR_ChecklistTemplate__r: tpl
+          ? { CKR_DeveloperName__c: tpl.CKR_DeveloperName__c, CKR_Description__c: tpl.CKR_Description__c || '' }
+          : null,
+      };
+    });
+    out({ status: 0, result: { records: enriched } });
   }
 
   fail('Unexpected SOQL query: ' + q);
@@ -643,6 +720,43 @@ if (args[0] === 'data' && args[1] === 'delete' && args[2] === 'bulk') {
 if (args[0] === 'data' && args[1] === 'create' && args[2] === 'record') {
   const sobject = flag('--sobject');
   const kv = parseKv(flag('--values'));
+  if (sobject === 'User') {
+    const required = ['Username', 'LastName', 'Email', 'Alias', 'ProfileId', 'CommunityNickname', 'TimeZoneSidKey', 'LocaleSidKey', 'EmailEncodingKey', 'LanguageLocaleKey'];
+    for (const f of required) {
+      if (!kv[f]) fail('REQUIRED_FIELD_MISSING: Required fields are missing: [' + f + ']');
+    }
+    if (findUserByUsername(kv.Username)) fail('Duplicate username: ' + kv.Username);
+    const profile = findProfileById(kv.ProfileId);
+    if (!profile) fail('Profile not found: ' + kv.ProfileId);
+    const license = profile.Name === 'Standard Platform User' ? 'Salesforce Platform' : 'Salesforce';
+    if (license === 'Salesforce Platform') {
+      if (state.freePlatformLicenses < 1) fail('No Salesforce Platform licenses available');
+      state.freePlatformLicenses -= 1;
+    } else {
+      if (state.freeSalesforceLicenses < 1) fail('No Salesforce licenses available');
+      state.freeSalesforceLicenses -= 1;
+    }
+    const user = {
+      Id: nextId('005'),
+      Username: kv.Username,
+      FirstName: kv.FirstName || '',
+      LastName: kv.LastName,
+      Alias: kv.Alias,
+      Email: kv.Email,
+      Title: kv.Title || '',
+      ProfileId: kv.ProfileId,
+      ProfileName: profile.Name,
+      CommunityNickname: kv.CommunityNickname,
+      TimeZoneSidKey: kv.TimeZoneSidKey,
+      LocaleSidKey: kv.LocaleSidKey,
+      EmailEncodingKey: kv.EmailEncodingKey,
+      LanguageLocaleKey: kv.LanguageLocaleKey,
+      IsActive: kv.IsActive === 'true',
+    };
+    state.users.push(user);
+    save();
+    out({ status: 0, result: { id: user.Id } });
+  }
   if (sobject === 'PermissionSetAssignment') {
     const ps = findPermsetById(kv.PermissionSetId);
     if (!ps) fail('PermissionSet not found: ' + kv.PermissionSetId);
@@ -679,6 +793,43 @@ if (args[0] === 'data' && args[1] === 'create' && args[2] === 'record') {
 if (args[0] === 'data' && args[1] === 'delete' && args[2] === 'record') {
   const sobject = flag('--sobject');
   const recordId = flag('--record-id');
+  if (sobject === 'User') {
+    const required = ['Username', 'LastName', 'Email', 'Alias', 'ProfileId', 'CommunityNickname', 'TimeZoneSidKey', 'LocaleSidKey', 'EmailEncodingKey', 'LanguageLocaleKey'];
+    for (const f of required) {
+      if (!kv[f]) fail('REQUIRED_FIELD_MISSING: Required fields are missing: [' + f + ']');
+    }
+    if (findUserByUsername(kv.Username)) fail('Duplicate username: ' + kv.Username);
+    const profile = findProfileById(kv.ProfileId);
+    if (!profile) fail('Profile not found: ' + kv.ProfileId);
+    const license = profile.Name === 'Standard Platform User' ? 'Salesforce Platform' : 'Salesforce';
+    if (license === 'Salesforce Platform') {
+      if (state.freePlatformLicenses < 1) fail('No Salesforce Platform licenses available');
+      state.freePlatformLicenses -= 1;
+    } else {
+      if (state.freeSalesforceLicenses < 1) fail('No Salesforce licenses available');
+      state.freeSalesforceLicenses -= 1;
+    }
+    const user = {
+      Id: nextId('005'),
+      Username: kv.Username,
+      FirstName: kv.FirstName || '',
+      LastName: kv.LastName,
+      Alias: kv.Alias,
+      Email: kv.Email,
+      Title: kv.Title || '',
+      ProfileId: kv.ProfileId,
+      ProfileName: profile.Name,
+      CommunityNickname: kv.CommunityNickname,
+      TimeZoneSidKey: kv.TimeZoneSidKey,
+      LocaleSidKey: kv.LocaleSidKey,
+      EmailEncodingKey: kv.EmailEncodingKey,
+      LanguageLocaleKey: kv.LanguageLocaleKey,
+      IsActive: kv.IsActive === 'true',
+    };
+    state.users.push(user);
+    save();
+    out({ status: 0, result: { id: user.Id } });
+  }
   if (sobject === 'PermissionSetAssignment') {
     state.permissionSetAssignments = state.permissionSetAssignments.filter((r) => r.Id !== recordId);
     save();
@@ -729,15 +880,19 @@ if (args[0] === 'apex' && args[1] === 'run') {
     const demoAlex = findUserByUsername(expectedAlexUsername);
     const ownerId = demoAlex ? demoAlex.Id : state.users[0].Id;
 
+    const demoMarker = ${JSON.stringify(CHECKR_DEMO_TEMPLATE_MARKER)};
     let tpl = state.templates.find((t) => t.CKR_DeveloperName__c === 'Wholesale_Buyer_Onboarding');
     if (!tpl) {
       tpl = {
         Id: nextId('a10'),
         CKR_DeveloperName__c: 'Wholesale_Buyer_Onboarding',
+        CKR_Description__c: 'No beans ship on credit until the buyer is vetted. ' + demoMarker,
         CKR_Active__c: true,
         CKR_Status__c: 'Published',
       };
       state.templates.push(tpl);
+    } else if (!String(tpl.CKR_Description__c || '').includes(demoMarker)) {
+      fail('CheckR template collision: Wholesale_Buyer_Onboarding is not owned by Brewtiful Beans demo.');
     }
 
     const desiredTypes = {
@@ -1222,7 +1377,11 @@ test('warden skips users when free Salesforce licenses are insufficient and stil
     assert.match(res.stdout, /Skipping Warden demo users/);
     assert.equal(fake.readState().accounts.length, 45);
     assert.equal(
-      fake.readCalls().some((c) => c.args[0] === 'org' && c.args[1] === 'create' && c.args[2] === 'user'),
+      fake.readCalls().some(
+        (c) =>
+          (c.args[0] === 'org' && c.args[1] === 'create' && c.args[2] === 'user') ||
+          (c.args[0] === 'data' && c.args[1] === 'create' && c.args[2] === 'record' && c.args.includes('User'))
+      ),
       false
     );
   } finally {
@@ -1398,17 +1557,35 @@ test('sequential layer installs and scoped reset keep Warden records untouched o
     const dailyGrind = fake.readState().accounts.find((a) => a.Demo_Key__c === 'bb-acct-daily-grind');
     assert.equal(dailyGrind.OwnerId, demoAlex.Id);
 
-    // 4. Core-only --reset deletes ONLY the 5 core accounts & 60 core subs;
-    // Warden's 40 accounts and user assignments remain intact.
+    // 4. Core-only --reset refuses before any writes because Daily Grind has a CheckR checklist instance.
     const maya = fake.readState().users.find((u) => u.Username === `maya.${suffix}@brewtiful-beans.example`);
     const mayaPsBefore = fake.readState().permissionSetAssignments.filter((a) => a.AssigneeId === maya.Id).length;
     assert.equal(mayaPsBefore, 3);
+    const dailyGrindBefore = fake.readState().accounts.find((a) => a.Demo_Key__c === 'bb-acct-daily-grind');
+    assert.equal(fake.readState().instances.length, 1);
+    assert.equal(fake.readState().instances[0].CKR_ParentRecordId__c, dailyGrindBefore.Id);
 
     const rResetCore = runDemo(['--org', 'bb-seq', '--reset', '--yes'], fake.dir);
-    assert.equal(rResetCore.status, 0, rResetCore.stderr);
+    assert.notEqual(rResetCore.status, 0);
+    assert.match(rResetCore.stderr, /--with checkr/);
     assert.equal(fake.readState().accounts.length, 45);
+    assert.equal(fake.readState().subscriptions.length, 60);
+    assert.equal(fake.readState().accounts.find((a) => a.Demo_Key__c === 'bb-acct-daily-grind').Id, dailyGrindBefore.Id);
+    assert.equal(fake.readState().instances.length, 1);
+    assert.equal(fake.readState().instances[0].CKR_ParentRecordId__c, dailyGrindBefore.Id);
     assert.equal(fake.readState().accounts.filter((a) => a.Demo_Key__c.startsWith('bb-wdn-')).length, 40);
     assert.equal(fake.readState().permissionSetAssignments.filter((a) => a.AssigneeId === maya.Id).length, 3);
+
+    // 5. --reset --with checkr recreates Daily Grind and its checklist instance while preserving Warden data.
+    const rResetCheckr = runDemo(['--org', 'bb-seq', '--reset', '--with', 'checkr', '--yes'], fake.dir);
+    assert.equal(rResetCheckr.status, 0, rResetCheckr.stderr);
+    const stAfter = fake.readState();
+    const dailyGrindAfter = stAfter.accounts.find((a) => a.Demo_Key__c === 'bb-acct-daily-grind');
+    assert.notEqual(dailyGrindAfter.Id, dailyGrindBefore.Id);
+    assert.equal(stAfter.instances.length, 1);
+    assert.equal(stAfter.instances[0].CKR_ParentRecordId__c, dailyGrindAfter.Id);
+    assert.equal(stAfter.accounts.filter((a) => a.Demo_Key__c.startsWith('bb-wdn-')).length, 40);
+    assert.equal(stAfter.permissionSetAssignments.filter((a) => a.AssigneeId === maya.Id).length, 3);
   } finally {
     fake.cleanup();
   }
@@ -1465,6 +1642,241 @@ test('seedCheckrLayer handles explicit stateDir and CheckR restore without touch
     assert.equal(restored.restoredGrants, 2);
     assert.equal(restored.removedCkrAdmin, true);
     assert.equal(existsSync(result.stateFilePath), false);
+  } finally {
+    fake.cleanup();
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('Developer Edition rejects sf org create user and provisions Warden and CheckR users via User records', () => {
+  const orgId = '00Dxx0000002dEuEAA';
+  const fake = makeFakeSf({
+    orgRecord: devEditionOrgRecord(orgId),
+    freeSalesforceLicenses: 2,
+    freePlatformLicenses: 1,
+  });
+  try {
+    // Confirm the fake enforces the real CLI constraint on Developer Edition orgs.
+    const directRes = fake.runSfFn(
+      ['org', 'create', 'user', '--target-org', 'bb-de', '--json'],
+      { allowFailure: true }
+    );
+    assert.notEqual(directRes.status, 0);
+    assert.match(directRes.json?.message || '', /nonScratchOrg/);
+    fake.clearCalls();
+
+    // Provision both layers on DE using User records.
+    const res = runDemo(['--org', 'bb-de', '--with', 'warden,checkr', '--yes'], fake.dir);
+    assert.equal(res.status, 0, res.stderr);
+
+    const calls = fake.readCalls();
+    assert.equal(
+      calls.some((c) => c.args[0] === 'org' && c.args[1] === 'create' && c.args[2] === 'user'),
+      false,
+      'Must never invoke scratch-only sf org create user'
+    );
+    const userCreates = calls.filter(
+      (c) => c.args[0] === 'data' && c.args[1] === 'create' && c.args[2] === 'record' && c.args.includes('User')
+    );
+    assert.equal(userCreates.length, 3);
+
+    const st = fake.readState();
+    const suffix = deriveOrgSuffix(orgId);
+    const maya = st.users.find((u) => u.Username === `maya.${suffix}@brewtiful-beans.example`);
+    const alex = st.users.find((u) => u.Username === `alex.${suffix}@brewtiful-beans.example`);
+    const priya = st.users.find((u) => u.Username === `priya.${suffix}@brewtiful-beans.example`);
+    assert.ok(maya && alex && priya);
+    assert.equal(maya.Title, 'Seasonal Support & Sales Rep');
+    assert.equal(maya.ProfileName, 'BB Seasonal');
+    assert.equal(priya.Title, 'Credit & Compliance Officer');
+    assert.equal(priya.ProfileName, 'Standard Platform User');
+    assert.ok(maya.CommunityNickname && alex.CommunityNickname && priya.CommunityNickname);
+  } finally {
+    fake.cleanup();
+  }
+});
+
+test('CheckR recovers from interrupted install and interrupted grant deletion and tracks multiple CKR_Admin users', async () => {
+  const orgId = '00Dxx0000001rcoEAA';
+  const stateDir = mkdtempSync(join(tmpdir(), 'bb-ckr-rec-'));
+  const fake = makeFakeSf({
+    orgRecord: scratchOrgRecord(orgId),
+    freePlatformLicenses: 0,
+    initialUsers: [
+      {
+        Id: '005000000000002AAA',
+        Username: 'admin2@bb-demo.example',
+        FirstName: 'Admin',
+        LastName: 'Two',
+        ProfileName: 'System Administrator',
+        IsActive: true,
+      },
+    ],
+    failCommands: [{ match: 'layers/checkr/force-app', message: 'Simulated deploy interruption' }],
+  });
+  try {
+    // 1. First run records install intent, installs CheckR, then fails during metadata deploy.
+    await assert.rejects(
+      () =>
+        demoMain(['--org', 'bb-rec', '--with', 'checkr', '--yes'], {
+          runSfFn: fake.runSfFn,
+          stateDir,
+          log: () => {},
+        }),
+      /Simulated deploy interruption/
+    );
+    const statePath = getCheckrStatePath(REPO_ROOT, orgId, stateDir);
+    assert.ok(existsSync(statePath), 'Ownership state must persist before/after package install');
+    const midState = JSON.parse(readFileSync(statePath, 'utf8'));
+    assert.equal(midState.installOwner, 'bb-demo');
+    assert.equal(midState.installStatus, 'installed');
+    // Package is already installed and bypass grant is still enabled after interruption.
+    assert.equal(fake.readState().setupEntityAccess.length, 2);
+
+    // 2. Simulate interrupted grant deletion (fail deleting the second SetupEntityAccess record).
+    const secondGrantId = fake.readState().setupEntityAccess[1].Id;
+    fake.writeState((s) => {
+      s.failCommands = [{ match: secondGrantId, message: 'Simulated grant delete failure' }];
+    });
+    await assert.rejects(
+      () =>
+        demoMain(['--org', 'bb-rec', '--with', 'checkr', '--yes'], {
+          runSfFn: fake.runSfFn,
+          stateDir,
+          log: () => {},
+        }),
+      /Simulated grant delete failure/
+    );
+    const afterPartialDelete = fake.readState();
+    assert.equal(afterPartialDelete.setupEntityAccess.length, 1);
+    const partialState = JSON.parse(readFileSync(statePath, 'utf8'));
+    assert.equal(partialState.grantsReconciled, false);
+    assert.equal(partialState.removedGrants.length, 2);
+    assert.deepEqual(partialState.addedCkrAdminUsers, ['admin@bb-demo.example']);
+
+    // Verify fails while a System Administrator CheckR bypass/audit grant remains.
+    const verifyMid = verifyOrg('bb-rec', {
+      repoRoot: REPO_ROOT,
+      orgId,
+      adminUsername: 'admin@bb-demo.example',
+      layers: ['checkr'],
+      verifyCkrAdmin: true,
+      runSfFn: fake.runSfFn,
+    });
+    assert.equal(verifyMid.ok, false);
+    assert.ok(verifyMid.issues.some((i) => i.includes('CKR_Audit_Maintenance') || i.includes('CKR_BypassGate')));
+
+    // 3. Retry succeeds, deletes the remaining grant, verifies zero remain, and marks configured.
+    fake.writeState((s) => {
+      s.failCommands = [];
+    });
+    const code = await demoMain(['--org', 'bb-rec', '--with', 'checkr', '--yes'], {
+      runSfFn: fake.runSfFn,
+      stateDir,
+      log: () => {},
+    });
+    assert.equal(code, 0);
+    assert.equal(fake.readState().setupEntityAccess.length, 0);
+    const configuredState = JSON.parse(readFileSync(statePath, 'utf8'));
+    assert.equal(configuredState.grantsReconciled, true);
+    assert.equal(configuredState.installStatus, 'configured');
+
+    // 4. Second connecting admin runs seedCheckrLayer; CKR_Admin is tracked for BOTH admins.
+    seedCheckrLayer('bb-rec', orgId, {
+      repoRoot: REPO_ROOT,
+      adminUsername: 'admin2@bb-demo.example',
+      stateDir,
+      runSfFn: fake.runSfFn,
+      log: () => {},
+    });
+    const twoAdminState = JSON.parse(readFileSync(statePath, 'utf8'));
+    assert.deepEqual(twoAdminState.addedCkrAdminUsers, ['admin@bb-demo.example', 'admin2@bb-demo.example']);
+
+    // 5. restoreCheckrState restores both grants and removes CKR_Admin from both admins.
+    const restored = restoreCheckrState('bb-rec', orgId, {
+      repoRoot: REPO_ROOT,
+      stateDir,
+      runSfFn: fake.runSfFn,
+      log: () => {},
+    });
+    assert.equal(restored.restoredGrants, 2);
+    assert.equal(restored.removedCkrAdmin, true);
+    assert.deepEqual(restored.removedCkrAdminUsers.sort(), ['admin2@bb-demo.example', 'admin@bb-demo.example']);
+    assert.equal(fake.readState().setupEntityAccess.length, 2);
+    assert.equal(
+      fake.readState().permissionSetAssignments.filter((a) => a.PermissionSetName === 'CKR_Admin').length,
+      0
+    );
+    assert.equal(existsSync(statePath), false);
+  } finally {
+    fake.cleanup();
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('CheckR refuses collision with pre-existing inactive same-name template without modifying it', () => {
+  const orgId = '00Dxx0000001colEAA';
+  const stateDir = mkdtempSync(join(tmpdir(), 'bb-ckr-col-'));
+  const fake = makeFakeSf({
+    orgRecord: devEditionOrgRecord(orgId),
+    installedPackages: [CHECKR_PACKAGE_VERSION_ID],
+    freePlatformLicenses: 1,
+    initialTemplates: [
+      {
+        Id: 'a10EXISTING0001AAA',
+        CKR_DeveloperName__c: CHECKR_TEMPLATE_DEVELOPER_NAME,
+        CKR_Description__c: 'Customer-owned onboarding workflow',
+        CKR_Active__c: false,
+        CKR_Status__c: 'Draft',
+      },
+    ],
+  });
+  try {
+    seedCore('bb-col', { repoRoot: REPO_ROOT, runSfFn: fake.runSfFn });
+    assert.throws(
+      () =>
+        seedCheckrLayer('bb-col', orgId, {
+          repoRoot: REPO_ROOT,
+          adminUsername: 'admin@bb-demo.example',
+          stateDir,
+          runSfFn: fake.runSfFn,
+          log: () => {},
+        }),
+      /CheckR template collision/
+    );
+
+    const st = fake.readState();
+    const tpl = st.templates[0];
+    assert.equal(tpl.CKR_Active__c, false, 'Inactive pre-existing template must remain inactive');
+    assert.equal(tpl.CKR_Status__c, 'Draft', 'Draft pre-existing template must not be published');
+    assert.equal(st.instances.length, 0, 'No checklist instance should be created on colliding template');
+    assert.equal(
+      st.users.some((u) => u.Username.startsWith('priya.')),
+      false,
+      'Priya should not be created when template collision stops setup'
+    );
+    assert.equal(
+      st.accounts.find((a) => a.Demo_Key__c === 'bb-acct-copper-kettle').Type,
+      '',
+      'Account types must not be mutated on template collision'
+    );
+
+    // Running layers/checkr/apex/seed.apex directly also refuses the colliding template.
+    assert.throws(
+      () =>
+        fake.runSfFn([
+          'apex',
+          'run',
+          '--target-org',
+          'bb-col',
+          '--file',
+          join(REPO_ROOT, 'layers/checkr/apex/seed.apex'),
+          '--json',
+        ]),
+      /CheckR template collision/
+    );
+    assert.equal(fake.readState().templates[0].CKR_Active__c, false);
+    assert.equal(fake.readState().templates[0].CKR_Status__c, 'Draft');
   } finally {
     fake.cleanup();
     rmSync(stateDir, { recursive: true, force: true });
