@@ -18,6 +18,8 @@ export const DEMO_KEY_PREFIX = 'bb-';
 export const CHECKR_TEMPLATE_DEVELOPER_NAME = 'Wholesale_Buyer_Onboarding';
 export const CHECKR_DEMO_TEMPLATE_MARKER = '[bb-demo:wholesale-buyer-onboarding]';
 
+const CHECKR_READER_USERNAME = 'alex@brewtiful-beans.example';
+
 const WARDEN_USER_SPECS = {
   Maya: {
     permsets: ['Sales_Console', 'Service_Console', 'Data_Export'],
@@ -988,6 +990,15 @@ export function seedCheckrLayer(
     }
   }
 
+  // Alex comes from the Warden layer. In the post they can read the checklist
+  // but not complete it, which is what CKR_User alone gives.
+  const alexId = queryUserId(alias, suffixedUsername(CHECKR_READER_USERNAME, orgId), { runSfFn });
+  if (alexId) {
+    ensurePermissionSetAssignment(alias, alexId, 'CKR_User', { runSfFn });
+  } else {
+    log('Alex Kim is not in this org, so the Alex steps of the CheckR tour need --with warden,checkr.');
+  }
+
   runSfFn([
     'apex',
     'run',
@@ -1119,22 +1130,59 @@ function preflightCheckrResetDependencies(
   return demoOwned;
 }
 
-function deleteCheckrInstancesByIds(alias, instances, { runSfFn = runSf } = {}) {
+function hasChecklistHistory(alias, instances, { runSfFn = runSf } = {}) {
+  if (instances.length === 0) {
+    return false;
+  }
+  const res = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    `SELECT Id FROM CKR_ChecklistAuditEvent__c WHERE CKR_ChecklistInstance__c IN (${soqlInClause(instances.map((r) => r.Id))}) LIMIT 1`,
+    '--json',
+  ]);
+  return (res.json?.result?.records || []).length > 0;
+}
+
+/**
+ * CheckR keeps history append-only, so a checklist somebody has worked on can
+ * only be deleted with CKR_AuditMaintenance. As CheckR's docs ask, hold it for
+ * the deletion only. An assignment the user already had is left alone.
+ */
+function deleteCheckrInstancesByIds(alias, instances, { username, runSfFn = runSf } = {}) {
   let deleted = 0;
-  for (const rec of instances) {
-    runSfFn([
-      'data',
-      'delete',
-      'record',
-      '--sobject',
-      'CKR_ChecklistInstance__c',
-      '--record-id',
-      rec.Id,
-      '--target-org',
-      alias,
-      '--json',
-    ]);
-    deleted++;
+  let maintainerId = null;
+  if (hasChecklistHistory(alias, instances, { runSfFn })) {
+    const userId = username ? queryUserId(alias, username, { runSfFn }) : null;
+    if (!userId) {
+      throw new Error('The demo checklist has history, and the connecting user could not be found to delete it.');
+    }
+    if (ensurePermissionSetAssignment(alias, userId, 'CKR_AuditMaintenance', { runSfFn })) {
+      maintainerId = userId;
+    }
+  }
+  try {
+    for (const rec of instances) {
+      runSfFn([
+        'data',
+        'delete',
+        'record',
+        '--sobject',
+        'CKR_ChecklistInstance__c',
+        '--record-id',
+        rec.Id,
+        '--target-org',
+        alias,
+        '--json',
+      ]);
+      deleted++;
+    }
+  } finally {
+    if (maintainerId) {
+      removePermissionSetAssignment(alias, maintainerId, 'CKR_AuditMaintenance', { runSfFn });
+    }
   }
   return deleted;
 }
@@ -1157,6 +1205,11 @@ function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfF
     targets.push({
       username: suffixedUsername(priya.Username, orgId),
       permsets: priya.permsets || [],
+      groups: [],
+    });
+    targets.push({
+      username: suffixedUsername(CHECKR_READER_USERNAME, orgId),
+      permsets: ['CKR_User'],
       groups: [],
     });
   }
@@ -1269,7 +1322,7 @@ export function assertLayerMetadataDeployed(alias, layers, { runSfFn = runSf } =
 export function resetDemoData(
   alias,
   orgId,
-  { repoRoot, layers = [], stateDir, installedCheckr = undefined, runSfFn = runSf } = {}
+  { repoRoot, layers = [], username, stateDir, installedCheckr = undefined, runSfFn = runSf } = {}
 ) {
   const coreAccounts = JSON.parse(readFileSync(join(repoRoot, 'data/accounts.json'), 'utf8'));
   const coreSubs = JSON.parse(readFileSync(join(repoRoot, 'data/subscriptions.json'), 'utf8'));
@@ -1305,7 +1358,7 @@ export function resetDemoData(
   });
 
   const deletedCheckrInstances = layers.includes('checkr')
-    ? deleteCheckrInstancesByIds(alias, demoInstancesToDelete, { runSfFn })
+    ? deleteCheckrInstancesByIds(alias, demoInstancesToDelete, { username, runSfFn })
     : 0;
   const deletedSubs = deleteRecordsByExactKeys(alias, 'Gift_Subscription__c', subKeys, { runSfFn });
   const deletedAccounts = deleteRecordsByExactKeys(alias, 'Account', accountKeys, { runSfFn });

@@ -138,6 +138,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     const result = resetDemoData(opts.org, orgInfo.orgId, {
       repoRoot: REPO_ROOT,
       layers: opts.with,
+      username: orgInfo.username,
       stateDir,
       installedCheckr,
       runSfFn,

@@ -37,6 +37,7 @@ ES modules, no runtime npm dependencies.
   addresses. Demo emails use `.example` domains only.
 - **Keep the planted bug.** The `Gift_Subscription_Defaults` flow has an
   intentional bug that the tour depends on. Do not fix it on `main`.
-- **Do not change `GiftSubscriptionRenewalService`.**
+- **Leave `GiftSubscriptionRenewalService` alone** unless the work item asks for
+  a change to it.
 - **Docs.** When behaviour changes, update the matching file in `docs/` and
   the README summary in the same change.

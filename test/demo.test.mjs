@@ -93,6 +93,7 @@ function makeFakeSf({
       { Id: '0PS000000000007AAA', Name: 'CKR_User' },
       { Id: '0PS000000000008AAA', Name: 'BB_Credit_Officer' },
       { Id: '0PS000000000009AAA', Name: 'BB_Demo_Setup' },
+      { Id: '0PS000000000010AAA', Name: 'CKR_AuditMaintenance' },
     ],
     groups: [
       { Id: '00G000000000001AAA', DeveloperName: 'Sales_Team' },
@@ -623,6 +624,12 @@ if (args[0] === 'data' && args[1] === 'query') {
     out({ status: 0, result: { records: recs } });
   }
 
+  if (/FROM CKR_ChecklistAuditEvent__c\\b/i.test(q)) {
+    const ids = parseInList(q, 'CKR_ChecklistInstance__c') || [];
+    const recs = state.instances.filter((i) => i.hasHistory && ids.includes(i.Id));
+    out({ status: 0, result: { records: recs.map((i) => ({ Id: 'aud' + i.Id })) } });
+  }
+
   if (/FROM CKR_ChecklistInstance__c\\b/i.test(q)) {
     const tplId = parseEq(q, 'CKR_ChecklistTemplate__c');
     const tplDevName = parseEq(q, 'CKR_ChecklistTemplate__r\\\\.CKR_DeveloperName__c');
@@ -892,6 +899,13 @@ if (args[0] === 'data' && args[1] === 'delete' && args[2] === 'record') {
     out({ status: 0, result: { id: recordId } });
   }
   if (sobject === 'CKR_ChecklistInstance__c') {
+    const target = state.instances.find((r) => r.Id === recordId);
+    const maintainer = state.permissionSetAssignments.some(
+      (a) => a.AssigneeId === state.users[0].Id && a.PermissionSetName === 'CKR_AuditMaintenance'
+    );
+    if (target?.hasHistory && !maintainer) {
+      fail('CheckR audit records are append-only. Ask an administrator with CheckR Audit Maintenance.');
+    }
     state.instances = state.instances.filter((r) => r.Id !== recordId);
     save();
     out({ status: 0, result: { id: recordId } });
@@ -1608,6 +1622,8 @@ test('checkr ignores non-demo Alex Kim and recreates checklist instance after --
     assert.equal(dailyGrind1.OwnerId, st1.users[0].Id);
     assert.equal(st1.instances.length, 1);
     assert.equal(st1.instances[0].CKR_ParentRecordId__c, dailyGrind1.Id);
+    assert.equal(st1.permissionSetAssignments.some((a) => a.AssigneeId === '005EXISTINGALEXAAA'), false);
+    assert.match(res1.stdout, /Alex steps of the CheckR tour need --with warden,checkr/);
 
     // Reset with checkr deletes old instance, recreates Daily Grind with new Id, updates Customer - Direct
     // cleanly past the existing active template gate, and creates a new checklist instance.
@@ -1621,6 +1637,42 @@ test('checkr ignores non-demo Alex Kim and recreates checklist instance after --
     assert.equal(st2.instances[0].CKR_ParentRecordId__c, dailyGrind2.Id);
     assert.equal(st2.accounts.find((a) => a.Demo_Key__c === 'bb-acct-copper-kettle').Type, 'Customer - Direct');
     assert.equal(st2.templates[0].CKR_Active__c, true);
+  } finally {
+    fake.cleanup();
+  }
+});
+
+test('reset deletes a worked checklist and gives up audit maintenance again', () => {
+  const fake = makeFakeSf({ orgRecord: scratchOrgRecord('00Dxx0000001audEAA'), freePlatformLicenses: 1 });
+  const maintenance = () =>
+    fake.readState().permissionSetAssignments.filter((a) => a.PermissionSetName === 'CKR_AuditMaintenance');
+  try {
+    const setup = runDemo(['--org', 'bb-aud', '--with', 'checkr', '--yes'], fake.dir);
+    assert.equal(setup.status, 0, setup.stderr);
+    const first = fake.readState().instances[0].Id;
+    fake.writeState((state) => {
+      state.instances[0].hasHistory = true;
+    });
+
+    const reset = runDemo(['--org', 'bb-aud', '--reset', '--with', 'checkr', '--yes'], fake.dir);
+    assert.equal(reset.status, 0, reset.stderr);
+    assert.equal(fake.readState().instances.length, 1);
+    assert.notEqual(fake.readState().instances[0].Id, first);
+    assert.equal(maintenance().length, 0);
+
+    // An assignment the user already had survives the reset.
+    fake.writeState((state) => {
+      state.instances[0].hasHistory = true;
+      state.permissionSetAssignments.push({
+        Id: '0PaKEEP',
+        AssigneeId: state.users[0].Id,
+        PermissionSetId: '0PS000000000010AAA',
+        PermissionSetName: 'CKR_AuditMaintenance',
+      });
+    });
+    const again = runDemo(['--org', 'bb-aud', '--reset', '--with', 'checkr', '--yes'], fake.dir);
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(maintenance().map((a) => a.Id), ['0PaKEEP']);
   } finally {
     fake.cleanup();
   }
@@ -1705,6 +1757,19 @@ test('combined --with warden,checkr installs all layers cleanly from scratch', (
     assert.equal(st.templates.length, 1);
     assert.equal(st.instances.length, 1);
     assert.equal(st.users.length, 4); // admin + Maya + Alex + Priya
+    // Alex can open the checklist but never complete it; Maya gets no CheckR access.
+    const permsetsOf = (state, first) => {
+      const user = state.users.find((u) => u.Username.startsWith(`${first}.`));
+      return state.permissionSetAssignments.filter((x) => x.AssigneeId === user.Id).map((x) => x.PermissionSetName);
+    };
+    assert.ok(permsetsOf(st, 'alex').includes('CKR_User'));
+    assert.equal(permsetsOf(st, 'alex').includes('BB_Credit_Officer'), false);
+    assert.equal(permsetsOf(st, 'maya').some((name) => name.startsWith('CKR_')), false);
+
+    // Resetting both layers gives Alex the same access once, not twice.
+    const reset = runDemo(['--org', 'bb-cmb', '--reset', '--with', 'warden,checkr', '--yes'], fake.dir);
+    assert.equal(reset.status, 0, reset.stderr);
+    assert.equal(permsetsOf(fake.readState(), 'alex').filter((name) => name === 'CKR_User').length, 1);
   } finally {
     fake.cleanup();
   }

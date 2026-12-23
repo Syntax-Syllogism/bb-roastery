@@ -117,7 +117,10 @@ assignments for the selected scope, then runs steps 6 to 8 again.
     removed only after restoration succeeds.
 - Users: creates `Priya Shah` via `User` record creation (Salesforce Platform
   license, when one is free; compatible with both scratch orgs and Developer
-  Edition orgs), with `CKR_User` and `BB_Credit_Officer`.
+  Edition orgs), with `CKR_User` and `BB_Credit_Officer`. When the Warden layer
+  created Alex Kim, they get `CKR_User` only: they can read the checklist but not
+  complete it. Without Alex, setup prints that the tour's Alex steps need
+  `--with warden,checkr`.
 - Seed Apex (`layers/checkr/apex/seed.apex`):
   - Resolves `Alex Kim` strictly by the org-suffixed demo username
     (`alex.<suffix>@brewtiful-beans.example`). If absent, logs it and assigns
@@ -146,8 +149,18 @@ the last 8 characters of the Id, lowercased, inserted before the `@`:
 maya@brewtiful-beans.example  ->  maya.<suffix>@brewtiful-beans.example
 ```
 
-Files in `layers/warden/data/` hold the unsuffixed templates. Use the suffixed
-username when you pass a user definition to `sf warden`.
+Files in `layers/warden/data/` hold the unsuffixed templates. Setup writes copies
+with your org's usernames to `.demo/hires.json` and `.demo/maya.json` for the
+`sf warden` commands in the tour.
+
+## Signing in as a demo user
+
+The demo users have no passwords. New scratch orgs from this repo let an admin
+log in as any user (`securitySettings.enableAdminLoginAsAnyUser` in
+`config/project-scratch-def.json`). In a Developer Edition org, or a scratch org
+you created another way, turn on **Administrators Can Log in as Any User** in
+**Setup > Login Access Policies**. Then use the **Login** link beside the user in
+**Setup > Users**.
 
 ## Reset
 
@@ -177,8 +190,13 @@ exact `Demo_Key__c` lists (never a broad prefix query):
   `--reset` leaves Warden accounts and user assignments untouched.
 - With `--with checkr`: also the demo-owned `Wholesale_Buyer_Onboarding`
   `CKR_ChecklistInstance__c` record(s) linked to `Daily Grind Café Group` and
-  `Priya Shah`'s CheckR permission set assignments. Reseeding then recreates
+  the CheckR permission set assignments of `Priya Shah` and `Alex Kim`. Reseeding then recreates
   the checklist instance on the new `Daily Grind Café Group` record.
+  Once somebody has ticked an item, CheckR refuses to delete the checklist
+  because its history is append-only. Reset then assigns `CKR_AuditMaintenance`
+  to the connecting user, deletes the demo checklist and its history, and removes
+  the assignment. It leaves the assignment in place if you already had it. This
+  history is demo data; in a real org, export it first.
 
 The demo users themselves, the `Gift_Subscriptions` and `CKR_Admin` assignments,
 the installed package, and the `Wholesale Buyer Onboarding` template are kept.

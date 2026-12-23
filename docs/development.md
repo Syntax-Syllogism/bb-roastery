@@ -45,7 +45,8 @@ touches an org.
 - If you change a count, status, or GS-01482 detail, update `scripts/check.mjs`,
   `scripts/lib/verify.mjs`, and the matching text in the README and
   `docs/tour.md` together.
-- Do not change `GiftSubscriptionRenewalService`. The planted bug in
+- Leave `GiftSubscriptionRenewalService` alone unless the work item asks for a
+  change to it. The planted bug in
   `Gift_Subscription_Defaults` stays on `main` because the tour depends on it.
 
 ## Public repo hygiene
