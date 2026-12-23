@@ -30,8 +30,11 @@ ES modules, no runtime npm dependencies.
 
 - **Never use the default org.** `--org <alias>` is required. Only scratch orgs
   and Developer Edition orgs are allowed, with no override flag.
-- **Unattended runs never create or touch an org.** Live org steps need the
-  owner's approval.
+- **Unattended runs stay out of orgs, with one exception.** In an aloop run that
+  a person started, the agent may run the gate commands from `loop.config.mjs`
+  against the scratch org named there, and may run a single test class in that
+  org. It never creates, resets or deletes an org, and never uses another one.
+  Every other live org step needs the owner's approval.
 - **Public repo.** Every commit is public. Do not commit private paths, private
   repository names, internal tool references, `.loop/` content, or real email
   addresses. Demo emails use `.example` domains only.
