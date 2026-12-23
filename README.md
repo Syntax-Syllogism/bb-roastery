@@ -63,22 +63,25 @@ the target org's username.
   (`04tfj000000qEV7AAM`, admins-only), deploys `AccountChecklistTrigger`,
   `BB_Credit_Vetting`, and `BB_Credit_Officer`, creates `Priya Shah` when a free
   Salesforce Platform license is available, and seeds the `Wholesale Buyer Onboarding`
-  template on `Daily Grind Café Group`.
-  It also removes two profile grants for `CKR_BypassGate` and
-  `CKR_Audit_Maintenance`, assigns `CKR_Admin` to the connecting user, and sets
-  account types and owners on four accounts. `--reset` does not undo these.
-  The full list of side effects is in [docs/builder.md](docs/builder.md).
+  template and checklist instance on `Daily Grind Café Group`.
+  When this demo installs CheckR fresh, it removes only the `System Administrator`
+  grants for `CKR_BypassGate` and `CKR_Audit_Maintenance` (recording them under
+  `.sf/` for optional restoration) and assigns `CKR_Admin` if missing. If CheckR
+  was already installed outside this demo, existing profile grants and `CKR_Admin`
+  are left untouched. The full details are in [docs/builder.md](docs/builder.md).
 
 ## Safety
 
 - Refuses to run without `--org <alias>`. Never uses the default org.
-- With `--create`, the scratch org is created first. Then the script queries
-  `Organization` before any deploy, seed, or reset, and allows only **scratch
-  orgs** and **Developer Edition** orgs. There is no override flag.
+- Rejects incompatible `--create --reset`. With `--create`, validates the
+  definition file and alias and asks for confirmation (unless `--yes` is passed)
+  before creating a scratch org.
+- Queries `Organization` before any deploy, seed, or reset, and allows only
+  **scratch orgs** and **Developer Edition** orgs. There is no override flag.
 - Prints the target org's username and asks for confirmation unless `--yes` is
   passed.
 - Tags seeded Accounts and `Gift_Subscription__c` records with `Demo_Key__c`
-  (`bb-...`). `--reset` deletes only records matching that prefix.
+  (`bb-...`). `--reset` deletes only exact keys in the requested layer scope.
 - Uses `.example` domains for all demo emails and reminder recipients.
 
 ## Tour and offline checks

@@ -8,8 +8,8 @@ For a quick start, see the [README](../README.md).
 | Flag | Meaning |
 | --- | --- |
 | `--org <alias>` | Required. The script refuses to run without it and never uses the default org. |
-| `--create` | Create a new scratch org with that alias from `config/project-scratch-def.json` (Developer edition, 30 days). Fails if the alias already exists. |
-| `--reset` | Delete demo records and demo user assignments, then seed again. Skips metadata deploys. |
+| `--create` | Create a new scratch org with that alias from `config/project-scratch-def.json` (Developer edition, 30 days). Fails if the alias already exists or the definition file is invalid. Cannot be combined with `--reset`. |
+| `--reset` | Delete demo records and demo user assignments for the selected scope, then seed again. Skips metadata deploys. |
 | `--yes`, `-y` | Skip the confirmation prompt. Without it, the script needs an interactive terminal. |
 | `--with warden,checkr` | Add optional layers. Supported layers: `warden`, `checkr`. |
 
@@ -17,35 +17,49 @@ For a quick start, see the [README](../README.md).
 
 Normal run (no `--reset`), in order:
 
-1. **Create** (only with `--create`). Runs before any safety check.
+1. **Preflight and create** (only with `--create`).
+   - Validates `config/project-scratch-def.json` and checks that the alias does
+     not already exist.
+   - Prints the alias, definition file, duration, and scratch-org slot warning,
+     then asks `Proceed? [y/N]` unless `--yes` is set. In a non-interactive
+     shell without `--yes`, the script throws before creating any org.
+   - Creates the scratch org only after confirmation.
 2. **Organization check.** Queries `Organization` and allows only:
    - a sandbox with a trial expiration date (a scratch org), or
    - a non-sandbox Developer Edition org.
 
    Any other org type fails with an error. There is no override flag.
-3. **Confirm.** Prints the alias, org type, and username, then asks `Proceed? [y/N]`
-   unless `--yes` is set. In a non-interactive shell without `--yes`, the script
-   throws.
+3. **Confirm.** For an existing org, prints the alias, org type, and username,
+   then asks `Proceed? [y/N]` unless `--yes` is set. In a non-interactive shell
+   without `--yes`, the script throws.
 4. **Deploy core** `force-app/`, then assign the `Gift_Subscriptions` permission
-   set to the connecting user. The assignment is allowed to fail.
+   set to the connecting user if it is not already assigned. Assignment failures
+   stop the run.
 5. **Deploy layers.** `warden` deploys `layers/warden/force-app/`. `checkr`
-   installs the CheckR package, then deploys `layers/checkr/force-app/`.
-6. **Seed core.** Upserts 5 accounts and 60 gift subscriptions on `Demo_Key__c`.
+   installs the CheckR package (if not already installed), then deploys
+   `layers/checkr/force-app/`.
+6. **Seed core.** Inserts only missing accounts and gift subscriptions matched
+   by exact `Demo_Key__c` values so repeat runs preserve existing dates and
+   statuses (and do not trigger `Gift_Subscription_Defaults`).
 7. **Seed layers.** Runs `seedWardenLayer` and/or `seedCheckrLayer`.
 8. **Verify.** Runs the checks listed below. Any failure exits with status 1.
 
 With `--reset`, steps 4 and 5 are skipped. The script deletes demo records and
-assignments, then runs steps 6 to 8 again.
+assignments for the selected scope, then runs steps 6 to 8 again.
 
 ## Core layer
 
 - Metadata: `Gift_Subscription__c`, `Demo_Key__c` (external ID, unique),
   `GiftSubscriptionRenewalService`, `GiftRenewalPayments`, and the flows and
   validation rule listed in the README.
+- `Expired_Subscription_Locked` guards updates with `NOT(ISNEW())` so initial
+  inserts of `Expired` rows succeed while direct updates remain blocked (unless
+  `Gift_Subscription_Defaults` flips `Status__c` to `Active` first).
 - Data: `data/accounts.json` (5 accounts) and `data/subscriptions.json` (60
   subscriptions, including `GS-01482` on Harbor Roasters at 54, status Expired).
-- Every seeded record carries a `bb-` prefixed `Demo_Key__c`. Reset uses that
-  prefix to decide what to delete.
+- Repeat runs skip existing subscriptions so relative dates are never rewritten
+  onto already-seeded records and non-`Active` statuses are preserved. Reset
+  deletes and re-inserts records fresh so `GS-01482` returns to `Expired`.
 
 ## Warden layer (`--with warden`)
 
@@ -57,6 +71,10 @@ assignments, then runs steps 6 to 8 again.
 - Users: `Maya Chen` and `Alex Kim` are created when free Salesforce licenses
   are available. A user is skipped with a message if licenses are short.
   If a user with the suffixed username already exists, the seed reuses it.
+- Assignment reconciliation: on every `--with warden` run, the seed ensures the
+  intended permission sets and groups on `Maya Chen` and `Alex Kim`, and
+  removes drifted Warden assignments (such as `Reports_Viewer` on Maya) so the
+  drift story is restored.
 
 ## CheckR layer (`--with checkr`)
 
@@ -64,19 +82,33 @@ assignments, then runs steps 6 to 8 again.
   reuses it when it is already installed.
 - Metadata: `AccountChecklistTrigger` (before insert and update), `BB_Credit_Vetting`,
   and `BB_Credit_Officer`.
-- Seed side effects. These are not undone by `--reset`:
-  - Deletes the profile-owned `SetupEntityAccess` grants for the
-    `CKR_BypassGate` and `CKR_Audit_Maintenance` custom permissions.
-  - Assigns the `CKR_Admin` permission set to the connecting user.
-  - Creates `Priya Shah` (Salesforce Platform license, when one is free), with
-    `CKR_User` and `BB_Credit_Officer`.
-  - Runs `layers/checkr/apex/seed.apex`. This sets `Type` and `OwnerId` on four
-    accounts: Copper Kettle Coffee and Harbor Roasters become `Customer - Direct`,
-    and Daily Grind Café Group and Morning Ritual Cafés become `Prospect`. The
-    owner is Alex Kim when that user exists, otherwise the connecting user. It
-    also creates the `Wholesale Buyer Onboarding` checklist template with three
-    required items and a gate rule on `Type = Customer - Direct`. Brewtiful Beans
-    HQ is not changed.
+- Profile grant isolation:
+  - When this demo installs the CheckR package fresh, it removes only the
+    `System Administrator` profile's `SetupEntityAccess` grants for
+    `CKR_BypassGate` and `CKR_Audit_Maintenance`, records them in
+    `.sf/bb-demo-checkr-state-<orgId>.json`, and assigns `CKR_Admin` to the
+    connecting user if not already assigned (propagating any failure). Other
+    profiles' grants are preserved untouched.
+  - When CheckR was already installed outside this demo (no state file exists),
+    no profile grants are removed and `CKR_Admin` is not modified.
+  - Use `restoreCheckrState()` from `scripts/lib/seed.mjs` if you want to
+    restore the recorded grants and remove the demo-added `CKR_Admin`
+    assignment.
+- Users: creates `Priya Shah` (Salesforce Platform license, when one is free),
+  with `CKR_User` and `BB_Credit_Officer`.
+- Seed Apex (`layers/checkr/apex/seed.apex`):
+  - Resolves `Alex Kim` strictly by the org-suffixed demo username
+    (`alex.<suffix>@brewtiful-beans.example`). If absent, logs it and assigns
+    the seeded demo accounts to the running user.
+  - Sets `Type` and `OwnerId` on four core accounts: Copper Kettle Coffee and
+    Harbor Roasters become `Customer - Direct`; Daily Grind Café Group and
+    Morning Ritual Cafés become `Prospect`. Brewtiful Beans HQ is not changed.
+  - Reconciles the `Wholesale Buyer Onboarding` template and published v1
+    independently from the checklist instance. When updating accounts while the
+    demo-owned template is active, temporarily pauses only that template inside
+    a `try/finally` block and restores `CKR_Active__c = true`.
+  - Creates the `Wholesale Buyer Onboarding` checklist instance on the current
+    `Daily Grind Café Group` (`bb-acct-daily-grind`) account if one is missing.
 
 ## Usernames
 
@@ -92,31 +124,41 @@ username when you pass a user definition to `sf warden`.
 
 ## Reset
 
-`--reset` deletes:
+`--reset` deletes only records and assignments in the requested scope using
+exact `Demo_Key__c` lists (never a broad prefix query):
 
-- gift subscriptions and accounts whose `Demo_Key__c` starts with `bb-`, and
-- permission set and group assignments for the demo users of the layers passed
-  with `--with` (`Maya Chen`, `Alex Kim`, and `Priya Shah`). The users themselves
-  are kept.
+- Always (core scope): the 60 core `Gift_Subscription__c` records and 5 core
+  `Account` records.
+- With `--with warden`: also the 40 Warden `Account` records and the Warden
+  permission set / group assignments on `Maya Chen` and `Alex Kim`. A core-only
+  `--reset` leaves Warden accounts and user assignments untouched.
+- With `--with checkr`: also the `Wholesale_Buyer_Onboarding`
+  `CKR_ChecklistInstance__c` record(s) linked to `Daily Grind Café Group` and
+  `Priya Shah`'s CheckR permission set assignments. Reseeding then recreates
+  the checklist instance on the new `Daily Grind Café Group` record.
 
-Deleted accounts are recreated by the reseed, so their owners and types start
-over. It does not undo the other side effects: the CheckR profile grant
-deletions, the `CKR_Admin` assignment, the `Gift_Subscriptions` assignment, the
-installed package, or the `Wholesale Buyer Onboarding` checklist template. Remove
-those manually if you need a clean slate.
+The demo users themselves, the `Gift_Subscriptions` and `CKR_Admin` assignments,
+the installed package, and the `Wholesale Buyer Onboarding` template are kept.
+Use `restoreCheckrState()` to undo the demo-recorded CheckR profile grant
+removals and `CKR_Admin` assignment if needed.
 
 ## Verify
 
-`scripts/lib/verify.mjs` checks the live org:
+`scripts/lib/verify.mjs` checks the live org by exact requested keys:
 
-- 5 named accounts, or 45 with `--with warden`.
-- 60 gift subscriptions.
-- `GS-01482` exists on Harbor Roasters with amount 54.
-- With `--with checkr`, the `Wholesale Buyer Onboarding` template exists.
-
-## Known issues
-
-- With `--create`, the scratch org is created before the Organization check. If
-  the check then fails, the new org exists but was not used. A non-interactive
-  run without `--yes` also throws after the org has been created, so pass `--yes`
-  in scripts that use `--create`.
+- The 5 core accounts, plus the 40 Warden accounts when `--with warden` is passed
+  (previously installed layers do not cause false failures).
+- All 60 core gift subscriptions are present.
+- `GS-01482` exists on Harbor Roasters with amount 54 and a past
+  `Gift_End_Date__c`.
+- On initial seed and `--reset`, all 60 subscriptions must match their expected
+  `Status__c` values (including `GS-01482` as `Expired`). On repeat/additive
+  runs where subscriptions already existed, mismatches are reported as notes
+  suggesting `--reset`.
+- The connecting user holds `Gift_Subscriptions`.
+- With `--with warden` (when users were not skipped), Maya holds
+  `Sales_Console`, `Service_Console`, and `Data_Export` and lacks
+  `Reports_Viewer`; Alex holds `Sales_Console` and `Reports_Viewer`.
+- With `--with checkr`, the `Wholesale Buyer Onboarding` template exists, a
+  checklist instance exists on `Daily Grind Café Group`, and (when CheckR is
+  demo-managed) the connecting user holds `CKR_Admin`.

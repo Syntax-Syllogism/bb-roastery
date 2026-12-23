@@ -1,14 +1,33 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getFreeLicenses, runSf, suffixedUsername } from './org.mjs';
+import { assignPermissionSet, getFreeLicenses, queryUserId, runSf, suffixedUsername } from './org.mjs';
 
 export const DEMO_KEY_PREFIX = 'bb-';
+
+const WARDEN_USER_SPECS = {
+  Maya: {
+    permsets: ['Sales_Console', 'Service_Console', 'Data_Export'],
+    absentPermsets: ['Reports_Viewer'],
+    groups: ['Sales_Team', 'Support_Cases'],
+    absentGroups: [],
+  },
+  Alex: {
+    permsets: ['Sales_Console', 'Reports_Viewer'],
+    absentPermsets: ['Service_Console', 'Data_Export'],
+    groups: ['Sales_Team'],
+    absentGroups: ['Support_Cases'],
+  },
+};
 
 export function resolveDateOffset(baseDate, offsetDays) {
   const d = new Date(Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth(), baseDate.getUTCDate()));
   d.setUTCDate(d.getUTCDate() + offsetDays);
   return d.toISOString().slice(0, 10);
+}
+
+export function soqlInClause(values) {
+  return values.map((v) => `'${String(v).replace(/'/g, "\\'")}'`).join(', ');
 }
 
 export function csvEscape(value) {
@@ -80,11 +99,36 @@ export function buildSubscriptionUpserts(subscriptions, accountIdByKey, baseDate
     });
 }
 
-export function assertDemoKeyRecord(record, objectName) {
+export function assertDemoKeyRecord(record, objectName, allowedKeys = null) {
   const key = record?.Demo_Key__c;
   if (typeof key !== 'string' || !key.startsWith(DEMO_KEY_PREFIX)) {
     throw new Error(
       `Safety stop: refusing to delete ${objectName} record ${record?.Id ?? '(unknown)'} without a "${DEMO_KEY_PREFIX}" Demo_Key__c.`
+    );
+  }
+  if (allowedKeys && !allowedKeys.has(key)) {
+    throw new Error(
+      `Safety stop: refusing to delete ${objectName} record ${record?.Id ?? '(unknown)'} with out-of-scope Demo_Key__c "${key}".`
+    );
+  }
+}
+
+function assertBulkResultOk(res, operation, sobject) {
+  const result = res?.json?.result;
+  if (!result) {
+    return;
+  }
+  const jobInfo = result.jobInfo || result;
+  const failedCount = Number(jobInfo.numberRecordsFailed ?? result.numberRecordsFailed ?? 0);
+  const failedResults = Array.isArray(result.failedResults) ? result.failedResults : [];
+  const state = jobInfo.state || result.state;
+  if (state === 'Failed' || state === 'Aborted' || failedCount > 0 || failedResults.length > 0) {
+    const sample = failedResults
+      .slice(0, 3)
+      .map((r) => r.sf__Error || r.error || JSON.stringify(r))
+      .join('; ');
+    throw new Error(
+      `Bulk ${operation} on ${sobject} reported failures (state=${state || 'unknown'}, failed=${failedCount || failedResults.length})${sample ? `: ${sample}` : ''}`
     );
   }
 }
@@ -97,7 +141,7 @@ export function bulkUpsert(alias, sobject, columns, rows, { runSfFn = runSf } = 
   const filePath = join(dir, `${sobject}.csv`);
   try {
     writeFileSync(filePath, toCsv(columns, rows), 'utf8');
-    runSfFn([
+    const res = runSfFn([
       'data',
       'upsert',
       'bulk',
@@ -113,22 +157,26 @@ export function bulkUpsert(alias, sobject, columns, rows, { runSfFn = runSf } = 
       '5',
       '--json',
     ]);
+    assertBulkResultOk(res, 'upsert', sobject);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-export function queryAccountIdsByDemoKey(alias, { runSfFn = runSf } = {}) {
+export function queryAccountIdsByDemoKey(alias, keys, { runSfFn = runSf } = {}) {
+  const map = new Map();
+  if (!keys || keys.length === 0) {
+    return map;
+  }
   const res = runSfFn([
     'data',
     'query',
     '--target-org',
     alias,
     '--query',
-    `SELECT Id, Demo_Key__c FROM Account WHERE Demo_Key__c LIKE '${DEMO_KEY_PREFIX}%'`,
+    `SELECT Id, Demo_Key__c FROM Account WHERE Demo_Key__c IN (${soqlInClause(keys)})`,
     '--json',
   ]);
-  const map = new Map();
   for (const rec of res.json?.result?.records || []) {
     if (rec.Demo_Key__c) {
       map.set(rec.Demo_Key__c, rec.Id);
@@ -137,23 +185,65 @@ export function queryAccountIdsByDemoKey(alias, { runSfFn = runSf } = {}) {
   return map;
 }
 
+export function querySubscriptionKeys(alias, keys, { runSfFn = runSf } = {}) {
+  const existing = new Set();
+  if (!keys || keys.length === 0) {
+    return existing;
+  }
+  const res = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    `SELECT Demo_Key__c FROM Gift_Subscription__c WHERE Demo_Key__c IN (${soqlInClause(keys)})`,
+    '--json',
+  ]);
+  for (const rec of res.json?.result?.records || []) {
+    if (rec.Demo_Key__c) {
+      existing.add(rec.Demo_Key__c);
+    }
+  }
+  return existing;
+}
+
 export function seedCore(alias, { repoRoot, baseDate = new Date(), includeWardenAccounts = false, runSfFn = runSf } = {}) {
   const coreAccounts = JSON.parse(readFileSync(join(repoRoot, 'data/accounts.json'), 'utf8'));
   const subscriptions = JSON.parse(readFileSync(join(repoRoot, 'data/subscriptions.json'), 'utf8'));
 
-  let accountsToSeed = coreAccounts;
+  let accountsToConsider = coreAccounts;
   let accountColumns = ['Demo_Key__c', 'Name', 'Industry'];
   if (includeWardenAccounts) {
     const wardenAccounts = JSON.parse(readFileSync(join(repoRoot, 'layers/warden/data/accounts.json'), 'utf8'));
-    accountsToSeed = [...coreAccounts, ...wardenAccounts];
+    accountsToConsider = [...coreAccounts, ...wardenAccounts];
     accountColumns = ['Demo_Key__c', 'Name', 'Industry', 'Region__c'];
   }
 
-  bulkUpsert(alias, 'Account', accountColumns, buildAccountUpserts(accountsToSeed, { includeRegion: includeWardenAccounts }), {
-    runSfFn,
-  });
+  const allAccountKeys = accountsToConsider.map((a) => a.Demo_Key__c);
+  const existingAccountIds = queryAccountIdsByDemoKey(alias, allAccountKeys, { runSfFn });
+  const missingAccounts = accountsToConsider.filter((a) => !existingAccountIds.has(a.Demo_Key__c));
 
-  const accountIdByKey = queryAccountIdsByDemoKey(alias, { runSfFn });
+  if (missingAccounts.length > 0) {
+    bulkUpsert(
+      alias,
+      'Account',
+      accountColumns,
+      buildAccountUpserts(missingAccounts, { includeRegion: includeWardenAccounts }),
+      { runSfFn }
+    );
+  }
+
+  const accountIdByKey =
+    missingAccounts.length > 0
+      ? queryAccountIdsByDemoKey(alias, allAccountKeys, { runSfFn })
+      : existingAccountIds;
+
+  // Preserve existing subscriptions so repeat runs on a later day (or after a sweep)
+  // do not change Next_Renewal_Date__c and trigger the planted before-save flow.
+  const allSubKeys = subscriptions.map((s) => s.Demo_Key__c);
+  const existingSubKeys = querySubscriptionKeys(alias, allSubKeys, { runSfFn });
+  const missingSubs = subscriptions.filter((s) => !existingSubKeys.has(s.Demo_Key__c));
+
   const subColumns = [
     'Demo_Key__c',
     'Name',
@@ -167,29 +257,22 @@ export function seedCore(alias, { repoRoot, baseDate = new Date(), includeWarden
     'Needs_Approval__c',
     'Receipt_Sent__c',
   ];
-  const subRows = buildSubscriptionUpserts(subscriptions, accountIdByKey, baseDate);
-  bulkUpsert(alias, 'Gift_Subscription__c', subColumns, subRows, { runSfFn });
+  const subRows = buildSubscriptionUpserts(missingSubs, accountIdByKey, baseDate);
+  if (subRows.length > 0) {
+    bulkUpsert(alias, 'Gift_Subscription__c', subColumns, subRows, { runSfFn });
+  }
 
-  return { accountsSeeded: accountsToSeed.length, subscriptionsSeeded: subRows.length };
-}
-
-function queryUserIdByUsername(alias, username, { runSfFn = runSf } = {}) {
-  const safe = username.replace(/'/g, "\\'");
-  const res = runSfFn([
-    'data',
-    'query',
-    '--target-org',
-    alias,
-    '--query',
-    `SELECT Id FROM User WHERE Username = '${safe}' LIMIT 1`,
-    '--json',
-  ]);
-  return res.json?.result?.records?.[0]?.Id || null;
+  return {
+    accountsSeeded: missingAccounts.length,
+    accountsSkipped: accountsToConsider.length - missingAccounts.length,
+    subscriptionsSeeded: subRows.length,
+    subscriptionsSkipped: subscriptions.length - missingSubs.length,
+  };
 }
 
 function ensureUser(alias, userDef, orgId, { runSfFn = runSf, log = console.log } = {}) {
   const username = suffixedUsername(userDef.Username, orgId);
-  const existingId = queryUserIdByUsername(alias, username, { runSfFn });
+  const existingId = queryUserId(alias, username, { runSfFn });
   if (existingId) {
     log(`User ${username} already exists; reusing.`);
     return { id: existingId, username, created: false };
@@ -213,7 +296,10 @@ function ensureUser(alias, userDef, orgId, { runSfFn = runSf, log = console.log 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  const id = queryUserIdByUsername(alias, username, { runSfFn });
+  const id = queryUserId(alias, username, { runSfFn });
+  if (!id) {
+    throw new Error(`Created user ${username} could not be queried back.`);
+  }
   return { id, username, created: true };
 }
 
@@ -228,7 +314,7 @@ function ensurePermissionSetAssignment(alias, userId, permsetName, { runSfFn = r
     '--json',
   ]);
   if ((existing.json?.result?.records || []).length > 0) {
-    return;
+    return false;
   }
   const ps = runSfFn([
     'data',
@@ -255,6 +341,36 @@ function ensurePermissionSetAssignment(alias, userId, permsetName, { runSfFn = r
     alias,
     '--json',
   ]);
+  return true;
+}
+
+function removePermissionSetAssignment(alias, userId, permsetName, { runSfFn = runSf } = {}) {
+  const existing = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    `SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '${userId}' AND PermissionSet.Name = '${permsetName}'`,
+    '--json',
+  ]);
+  let removed = 0;
+  for (const rec of existing.json?.result?.records || []) {
+    runSfFn([
+      'data',
+      'delete',
+      'record',
+      '--sobject',
+      'PermissionSetAssignment',
+      '--record-id',
+      rec.Id,
+      '--target-org',
+      alias,
+      '--json',
+    ]);
+    removed++;
+  }
+  return removed;
 }
 
 function ensureGroupMembership(alias, userId, groupDeveloperName, { runSfFn = runSf } = {}) {
@@ -281,7 +397,7 @@ function ensureGroupMembership(alias, userId, groupDeveloperName, { runSfFn = ru
     '--json',
   ]);
   if ((existing.json?.result?.records || []).length > 0) {
-    return;
+    return false;
   }
   runSfFn([
     'data',
@@ -295,75 +411,239 @@ function ensureGroupMembership(alias, userId, groupDeveloperName, { runSfFn = ru
     alias,
     '--json',
   ]);
+  return true;
 }
 
-export function seedWardenLayer(alias, orgId, { repoRoot, runSfFn = runSf, log = console.log } = {}) {
-  const hires = JSON.parse(readFileSync(join(repoRoot, 'layers/warden/data/hires.json'), 'utf8'));
-  const free = getFreeLicenses(alias, 'Salesforce', { runSfFn });
-  const neededUsers = hires.filter((h) => !queryUserIdByUsername(alias, suffixedUsername(h.Username, orgId), { runSfFn }));
-
-  if (neededUsers.length > free) {
-    log(
-      `Skipping Warden demo users: need ${neededUsers.length} free Salesforce license(s), found ${free}. ` +
-        'Metadata and accounts were still deployed.'
-    );
-    return { usersSkipped: true, users: [] };
-  }
-
-  const users = [];
-  for (const hire of hires) {
-    const user = ensureUser(alias, hire, orgId, { runSfFn, log });
-    users.push(user);
-    if (hire.FirstName === 'Maya') {
-      // Planted drift: Maya gets Data_Export and is missing Reports_Viewer.
-      ensurePermissionSetAssignment(alias, user.id, 'Sales_Console', { runSfFn });
-      ensurePermissionSetAssignment(alias, user.id, 'Service_Console', { runSfFn });
-      ensurePermissionSetAssignment(alias, user.id, 'Data_Export', { runSfFn });
-      ensureGroupMembership(alias, user.id, 'Sales_Team', { runSfFn });
-      ensureGroupMembership(alias, user.id, 'Support_Cases', { runSfFn });
-    } else if (hire.FirstName === 'Alex') {
-      ensurePermissionSetAssignment(alias, user.id, 'Sales_Console', { runSfFn });
-      ensurePermissionSetAssignment(alias, user.id, 'Reports_Viewer', { runSfFn });
-      ensureGroupMembership(alias, user.id, 'Sales_Team', { runSfFn });
-    }
-  }
-  log('Warden note: warden-base is not installed automatically; see docs/tour.md to add the grant ledger.');
-  return { usersSkipped: false, users };
-}
-
-export function seedCheckrLayer(alias, orgId, { repoRoot, runSfFn = runSf, log = console.log } = {}) {
-  // Remove admin profile grants for bypass/audit maintenance as required by CheckR setup.
-  const grantsRes = runSfFn([
+function removeGroupMembership(alias, userId, groupDeveloperName, { runSfFn = runSf } = {}) {
+  const existing = runSfFn([
     'data',
     'query',
     '--target-org',
     alias,
     '--query',
-    "SELECT Id FROM SetupEntityAccess WHERE Parent.IsOwnedByProfile = true AND SetupEntityId IN (SELECT Id FROM CustomPermission WHERE DeveloperName IN ('CKR_BypassGate', 'CKR_Audit_Maintenance'))",
+    `SELECT Id FROM GroupMember WHERE UserOrGroupId = '${userId}' AND Group.DeveloperName = '${groupDeveloperName}'`,
     '--json',
   ]);
-  for (const rec of grantsRes.json?.result?.records || []) {
+  let removed = 0;
+  for (const rec of existing.json?.result?.records || []) {
     runSfFn([
       'data',
       'delete',
       'record',
       '--sobject',
-      'SetupEntityAccess',
+      'GroupMember',
       '--record-id',
       rec.Id,
       '--target-org',
       alias,
       '--json',
     ]);
+    removed++;
+  }
+  return removed;
+}
+
+export function seedWardenLayer(alias, orgId, { repoRoot, runSfFn = runSf, log = console.log } = {}) {
+  const hires = JSON.parse(readFileSync(join(repoRoot, 'layers/warden/data/hires.json'), 'utf8'));
+  const free = getFreeLicenses(alias, 'Salesforce', { runSfFn });
+  const neededUsers = hires.filter((h) => !queryUserId(alias, suffixedUsername(h.Username, orgId), { runSfFn }));
+
+  if (neededUsers.length > free) {
+    log(
+      `Skipping Warden demo users: need ${neededUsers.length} free Salesforce license(s), found ${free}. ` +
+        'Metadata and accounts were still deployed.'
+    );
+    return { usersSkipped: true, users: [], reconciled: 0 };
   }
 
-  runSfFn(['org', 'assign', 'permset', '--name', 'CKR_Admin', '--target-org', alias, '--json'], {
-    allowFailure: true,
-  });
+  const users = [];
+  let reconciled = 0;
+  for (const hire of hires) {
+    const user = ensureUser(alias, hire, orgId, { runSfFn, log });
+    users.push(user);
+    const spec = WARDEN_USER_SPECS[hire.FirstName];
+    if (!spec) {
+      continue;
+    }
+    for (const ps of spec.permsets) {
+      if (ensurePermissionSetAssignment(alias, user.id, ps, { runSfFn })) {
+        reconciled++;
+      }
+    }
+    // Reconcile drifted assignments back to the intended demo state
+    // (for example, removing Reports_Viewer from Maya after a drift repair).
+    for (const ps of spec.absentPermsets) {
+      reconciled += removePermissionSetAssignment(alias, user.id, ps, { runSfFn });
+    }
+    for (const grp of spec.groups) {
+      if (ensureGroupMembership(alias, user.id, grp, { runSfFn })) {
+        reconciled++;
+      }
+    }
+    for (const grp of spec.absentGroups) {
+      reconciled += removeGroupMembership(alias, user.id, grp, { runSfFn });
+    }
+  }
+  log('Warden note: warden-base is not installed automatically; see docs/tour.md to add the grant ledger.');
+  return { usersSkipped: false, users, reconciled };
+}
+
+function getCheckrStatePath(repoRoot, orgId, stateDir) {
+  const safeOrgId = String(orgId || '').replace(/[^a-zA-Z0-9]/g, '');
+  const baseDir = stateDir || join(repoRoot, '.sf');
+  return join(baseDir, `bb-demo-checkr-state-${safeOrgId}.json`);
+}
+
+function readCheckrState(stateFilePath) {
+  if (!existsSync(stateFilePath)) {
+    return null;
+  }
+  return JSON.parse(readFileSync(stateFilePath, 'utf8'));
+}
+
+function writeCheckrState(stateFilePath, state) {
+  mkdirSync(join(stateFilePath, '..'), { recursive: true });
+  writeFileSync(stateFilePath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+}
+
+export function restoreCheckrState(
+  alias,
+  orgId,
+  { repoRoot, stateDir, runSfFn = runSf, log = console.log } = {}
+) {
+  const stateFilePath = getCheckrStatePath(repoRoot, orgId, stateDir);
+  const state = readCheckrState(stateFilePath);
+  if (!state) {
+    return { restoredGrants: 0, removedCkrAdmin: false };
+  }
+
+  let restoredGrants = 0;
+  for (const grant of state.removedGrants || []) {
+    const existing = runSfFn([
+      'data',
+      'query',
+      '--target-org',
+      alias,
+      '--query',
+      `SELECT Id FROM SetupEntityAccess WHERE ParentId = '${grant.parentId}' AND SetupEntityId = '${grant.setupEntityId}' LIMIT 1`,
+      '--json',
+    ]);
+    if ((existing.json?.result?.records || []).length === 0) {
+      runSfFn([
+        'data',
+        'create',
+        'record',
+        '--sobject',
+        'SetupEntityAccess',
+        '--values',
+        `ParentId=${grant.parentId} SetupEntityId=${grant.setupEntityId}`,
+        '--target-org',
+        alias,
+        '--json',
+      ]);
+      restoredGrants++;
+    }
+  }
+
+  let removedCkrAdmin = false;
+  if (state.assignedCkrAdmin && state.adminUsername) {
+    const adminId = queryUserId(alias, state.adminUsername, { runSfFn });
+    if (adminId) {
+      removedCkrAdmin = removePermissionSetAssignment(alias, adminId, 'CKR_Admin', { runSfFn }) > 0;
+    }
+  }
+
+  rmSync(stateFilePath, { force: true });
+  log(`Restored ${restoredGrants} CheckR profile grant(s)${removedCkrAdmin ? ' and removed demo-added CKR_Admin' : ''}.`);
+  return { restoredGrants, removedCkrAdmin };
+}
+
+export function seedCheckrLayer(
+  alias,
+  orgId,
+  { repoRoot, adminUsername, checkrJustInstalled = false, stateDir, runSfFn = runSf, log = console.log } = {}
+) {
+  const stateFilePath = getCheckrStatePath(repoRoot, orgId, stateDir);
+  const existingState = readCheckrState(stateFilePath);
+  let checkrManaged = false;
+
+  if (checkrJustInstalled) {
+    // Only remove System Administrator's default grants from a fresh CheckR install
+    // performed by this demo, and save them so they can be restored.
+    const grantsRes = runSfFn([
+      'data',
+      'query',
+      '--target-org',
+      alias,
+      '--query',
+      "SELECT Id, ParentId, Parent.Profile.Name, SetupEntityId, SetupEntity.DeveloperName FROM SetupEntityAccess WHERE Parent.IsOwnedByProfile = true AND SetupEntityId IN (SELECT Id FROM CustomPermission WHERE DeveloperName IN ('CKR_BypassGate', 'CKR_Audit_Maintenance'))",
+      '--json',
+    ]);
+    const allGrants = grantsRes.json?.result?.records || [];
+    const adminGrants = allGrants.filter((rec) => rec.Parent?.Profile?.Name === 'System Administrator');
+    const otherGrants = allGrants.filter((rec) => rec.Parent?.Profile?.Name !== 'System Administrator');
+
+    if (otherGrants.length > 0) {
+      log(
+        `Preserving ${otherGrants.length} non-System Administrator CheckR profile grant(s).`
+      );
+    }
+
+    const removedGrants = adminGrants.map((rec) => ({
+      parentId: rec.ParentId,
+      profileName: rec.Parent?.Profile?.Name || 'System Administrator',
+      setupEntityId: rec.SetupEntityId,
+      developerName: rec.SetupEntity?.DeveloperName || null,
+    }));
+
+    const assignedCkrAdmin = assignPermissionSet(alias, 'CKR_Admin', {
+      username: adminUsername,
+      runSfFn,
+    });
+
+    writeCheckrState(stateFilePath, {
+      orgId,
+      adminUsername: adminUsername || null,
+      assignedCkrAdmin,
+      removedGrants,
+    });
+
+    for (const rec of adminGrants) {
+      runSfFn([
+        'data',
+        'delete',
+        'record',
+        '--sobject',
+        'SetupEntityAccess',
+        '--record-id',
+        rec.Id,
+        '--target-org',
+        alias,
+        '--json',
+      ]);
+    }
+    if (adminGrants.length > 0) {
+      log(
+        `Removed ${adminGrants.length} System Administrator CheckR grant(s) and recorded them in ${stateFilePath}.`
+      );
+    }
+    checkrManaged = true;
+  } else if (existingState) {
+    // CheckR was previously installed by this demo; ensure CKR_Admin without touching grants.
+    assignPermissionSet(alias, 'CKR_Admin', {
+      username: adminUsername || existingState.adminUsername,
+      runSfFn,
+    });
+    checkrManaged = true;
+  } else {
+    log(
+      'CheckR package was already installed outside this demo; leaving existing profile grants and CKR_Admin assignments untouched.'
+    );
+  }
 
   const priyaDef = JSON.parse(readFileSync(join(repoRoot, 'layers/checkr/data/user-priya.json'), 'utf8'));
   const priyaUsername = suffixedUsername(priyaDef.Username, orgId);
-  const existingPriya = queryUserIdByUsername(alias, priyaUsername, { runSfFn });
+  const existingPriya = queryUserId(alias, priyaUsername, { runSfFn });
   let priyaSkipped = false;
   if (!existingPriya) {
     const freePlatform = getFreeLicenses(alias, 'Salesforce Platform', { runSfFn });
@@ -393,22 +673,26 @@ export function seedCheckrLayer(alias, orgId, { repoRoot, runSfFn = runSf, log =
     join(repoRoot, 'layers/checkr/apex/seed.apex'),
     '--json',
   ]);
-  return { priyaSkipped };
+  return { priyaSkipped, checkrManaged, stateFilePath };
 }
 
-function deleteRecordsByDemoKey(alias, sobject, { runSfFn = runSf } = {}) {
+function deleteRecordsByExactKeys(alias, sobject, keys, { runSfFn = runSf } = {}) {
+  if (!keys || keys.length === 0) {
+    return 0;
+  }
+  const allowedKeys = new Set(keys);
   const res = runSfFn([
     'data',
     'query',
     '--target-org',
     alias,
     '--query',
-    `SELECT Id, Demo_Key__c FROM ${sobject} WHERE Demo_Key__c LIKE '${DEMO_KEY_PREFIX}%'`,
+    `SELECT Id, Demo_Key__c FROM ${sobject} WHERE Demo_Key__c IN (${soqlInClause(keys)})`,
     '--json',
   ]);
   const records = res.json?.result?.records || [];
   for (const rec of records) {
-    assertDemoKeyRecord(rec, sobject);
+    assertDemoKeyRecord(rec, sobject, allowedKeys);
   }
   if (records.length === 0) {
     return 0;
@@ -417,7 +701,7 @@ function deleteRecordsByDemoKey(alias, sobject, { runSfFn = runSf } = {}) {
   const filePath = join(dir, `${sobject}-delete.csv`);
   try {
     writeFileSync(filePath, toCsv(['Id'], records), 'utf8');
-    runSfFn([
+    const delRes = runSfFn([
       'data',
       'delete',
       'bulk',
@@ -431,10 +715,45 @@ function deleteRecordsByDemoKey(alias, sobject, { runSfFn = runSf } = {}) {
       '5',
       '--json',
     ]);
+    assertBulkResultOk(delRes, 'delete', sobject);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
   return records.length;
+}
+
+function deleteDemoCheckrInstances(alias, { runSfFn = runSf } = {}) {
+  const acctIds = queryAccountIdsByDemoKey(alias, ['bb-acct-daily-grind'], { runSfFn });
+  const dailyGrindId = acctIds.get('bb-acct-daily-grind');
+  if (!dailyGrindId) {
+    return 0;
+  }
+  const res = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    `SELECT Id FROM CKR_ChecklistInstance__c WHERE CKR_ParentObjectApiName__c = 'Account' AND CKR_ParentRecordId__c = '${dailyGrindId}' AND CKR_ChecklistTemplate__r.CKR_DeveloperName__c = 'Wholesale_Buyer_Onboarding'`,
+    '--json',
+  ]);
+  let deleted = 0;
+  for (const rec of res.json?.result?.records || []) {
+    runSfFn([
+      'data',
+      'delete',
+      'record',
+      '--sobject',
+      'CKR_ChecklistInstance__c',
+      '--record-id',
+      rec.Id,
+      '--target-org',
+      alias,
+      '--json',
+    ]);
+    deleted++;
+  }
+  return deleted;
 }
 
 function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfFn = runSf } = {}) {
@@ -460,19 +779,18 @@ function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfF
   }
 
   for (const target of targets) {
-    const userId = queryUserIdByUsername(alias, target.username, { runSfFn });
+    const userId = queryUserId(alias, target.username, { runSfFn });
     if (!userId) {
       continue;
     }
     if (target.permsets.length > 0) {
-      const inList = target.permsets.map((p) => `'${p}'`).join(', ');
       const psaRes = runSfFn([
         'data',
         'query',
         '--target-org',
         alias,
         '--query',
-        `SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '${userId}' AND PermissionSet.Name IN (${inList})`,
+        `SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '${userId}' AND PermissionSet.Name IN (${soqlInClause(target.permsets)})`,
         '--json',
       ]);
       for (const rec of psaRes.json?.result?.records || []) {
@@ -492,14 +810,13 @@ function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfF
       }
     }
     if (target.groups.length > 0) {
-      const inList = target.groups.map((g) => `'${g}'`).join(', ');
       const gmRes = runSfFn([
         'data',
         'query',
         '--target-org',
         alias,
         '--query',
-        `SELECT Id FROM GroupMember WHERE UserOrGroupId = '${userId}' AND Group.DeveloperName IN (${inList})`,
+        `SELECT Id FROM GroupMember WHERE UserOrGroupId = '${userId}' AND Group.DeveloperName IN (${soqlInClause(target.groups)})`,
         '--json',
       ]);
       for (const rec of gmRes.json?.result?.records || []) {
@@ -523,8 +840,22 @@ function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfF
 }
 
 export function resetDemoData(alias, orgId, { repoRoot, layers = [], runSfFn = runSf } = {}) {
-  const deletedSubs = deleteRecordsByDemoKey(alias, 'Gift_Subscription__c', { runSfFn });
-  const deletedAccounts = deleteRecordsByDemoKey(alias, 'Account', { runSfFn });
+  const coreAccounts = JSON.parse(readFileSync(join(repoRoot, 'data/accounts.json'), 'utf8'));
+  const coreSubs = JSON.parse(readFileSync(join(repoRoot, 'data/subscriptions.json'), 'utf8'));
+
+  const accountKeys = coreAccounts.map((a) => a.Demo_Key__c);
+  if (layers.includes('warden')) {
+    const wardenAccounts = JSON.parse(readFileSync(join(repoRoot, 'layers/warden/data/accounts.json'), 'utf8'));
+    accountKeys.push(...wardenAccounts.map((a) => a.Demo_Key__c));
+  }
+  const subKeys = coreSubs.map((s) => s.Demo_Key__c);
+
+  const deletedCheckrInstances = layers.includes('checkr')
+    ? deleteDemoCheckrInstances(alias, { runSfFn })
+    : 0;
+  const deletedSubs = deleteRecordsByExactKeys(alias, 'Gift_Subscription__c', subKeys, { runSfFn });
+  const deletedAccounts = deleteRecordsByExactKeys(alias, 'Account', accountKeys, { runSfFn });
   const removedAssignments = removeDemoUserAssignments(alias, orgId, { repoRoot, layers, runSfFn });
-  return { deletedSubs, deletedAccounts, removedAssignments };
+
+  return { deletedSubs, deletedAccounts, deletedCheckrInstances, removedAssignments };
 }

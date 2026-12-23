@@ -3,11 +3,13 @@ import { fileURLToPath } from 'node:url';
 import {
   SUPPORTED_LAYERS,
   assignPermissionSet,
+  confirmCreate,
   confirmOrg,
   createScratchOrg,
   deployMetadata,
   getOrgInfo,
   installCheckrPackage,
+  preflightCreateScratchOrg,
   runSf,
 } from './lib/org.mjs';
 import { resetDemoData, seedCheckrLayer, seedCore, seedWardenLayer } from './lib/seed.mjs';
@@ -59,6 +61,9 @@ export function parseArgs(argv) {
   if (!opts.org) {
     throw new Error('Missing required flag --org <alias>. Refusing to use the default org.');
   }
+  if (opts.create && opts.reset) {
+    throw new Error('Incompatible flags: --create and --reset cannot be used together.');
+  }
 
   return opts;
 }
@@ -66,24 +71,41 @@ export function parseArgs(argv) {
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const runSfFn = deps.runSfFn || runSf;
   const log = deps.log || console.log;
+  const input = deps.input || process.stdin;
+  const output = deps.output || process.stdout;
   const opts = parseArgs(argv);
 
+  const scratchDefPath = join(REPO_ROOT, 'config/project-scratch-def.json');
+  let orgInfo;
   if (opts.create) {
+    preflightCreateScratchOrg(opts.org, scratchDefPath, { runSfFn });
+    const confirmed = await confirmCreate(opts.org, scratchDefPath, {
+      yes: opts.yes,
+      input,
+      output,
+    });
+    if (!confirmed) {
+      log('Cancelled.');
+      return 0;
+    }
     log(`Creating scratch org "${opts.org}" from config/project-scratch-def.json...`);
-    createScratchOrg(opts.org, join(REPO_ROOT, 'config/project-scratch-def.json'), { runSfFn });
+    createScratchOrg(opts.org, scratchDefPath, { runSfFn });
+    orgInfo = getOrgInfo(opts.org, { runSfFn });
+    await confirmOrg(orgInfo, { yes: true, input, output });
+  } else {
+    orgInfo = getOrgInfo(opts.org, { runSfFn });
+    const confirmed = await confirmOrg(orgInfo, {
+      yes: opts.yes,
+      input,
+      output,
+    });
+    if (!confirmed) {
+      log('Cancelled.');
+      return 0;
+    }
   }
 
-  const orgInfo = getOrgInfo(opts.org, { runSfFn });
-  const confirmed = await confirmOrg(orgInfo, {
-    yes: opts.yes,
-    input: deps.input || process.stdin,
-    output: deps.output || process.stdout,
-  });
-  if (!confirmed) {
-    log('Cancelled.');
-    return 0;
-  }
-
+  let checkrJustInstalled = false;
   if (opts.reset) {
     log(`Resetting demo records on ${opts.org}...`);
     const result = resetDemoData(opts.org, orgInfo.orgId, {
@@ -93,19 +115,22 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     });
     log(
       `Deleted ${result.deletedSubs} gift subscriptions, ${result.deletedAccounts} accounts, ` +
-        `and ${result.removedAssignments} user assignments.`
+        `${result.deletedCheckrInstances} checklist instances, and ${result.removedAssignments} user assignments.`
     );
   } else {
     log(`Deploying core metadata to ${opts.org}...`);
     deployMetadata(opts.org, join(REPO_ROOT, 'force-app'), { runSfFn });
-    assignPermissionSet(opts.org, 'Gift_Subscriptions', { runSfFn });
+    assignPermissionSet(opts.org, 'Gift_Subscriptions', {
+      username: orgInfo.username,
+      runSfFn,
+    });
 
     if (opts.with.includes('warden')) {
       log('Warden layer: deploying Account.Region__c, permission sets, profile, group, queue.');
       deployMetadata(opts.org, join(REPO_ROOT, 'layers/warden/force-app'), { runSfFn });
     }
     if (opts.with.includes('checkr')) {
-      installCheckrPackage(opts.org, { runSfFn, log });
+      checkrJustInstalled = installCheckrPackage(opts.org, { runSfFn, log });
       log('CheckR layer: deploying AccountChecklistTrigger shim and BB_Credit_Officer.');
       deployMetadata(opts.org, join(REPO_ROOT, 'layers/checkr/force-app'), { runSfFn });
     }
@@ -117,16 +142,40 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     includeWardenAccounts: opts.with.includes('warden'),
     runSfFn,
   });
-  log(`Seeded ${coreSummary.accountsSeeded} accounts and ${coreSummary.subscriptionsSeeded} gift subscriptions.`);
+  log(
+    `Seeded ${coreSummary.accountsSeeded} new accounts (${coreSummary.accountsSkipped} existing kept) and ` +
+      `${coreSummary.subscriptionsSeeded} new gift subscriptions (${coreSummary.subscriptionsSkipped} existing kept).`
+  );
 
+  let wardenSummary = null;
   if (opts.with.includes('warden')) {
-    seedWardenLayer(opts.org, orgInfo.orgId, { repoRoot: REPO_ROOT, runSfFn, log });
+    wardenSummary = seedWardenLayer(opts.org, orgInfo.orgId, { repoRoot: REPO_ROOT, runSfFn, log });
   }
+  let checkrSummary = null;
   if (opts.with.includes('checkr')) {
-    seedCheckrLayer(opts.org, orgInfo.orgId, { repoRoot: REPO_ROOT, runSfFn, log });
+    checkrSummary = seedCheckrLayer(opts.org, orgInfo.orgId, {
+      repoRoot: REPO_ROOT,
+      adminUsername: orgInfo.username,
+      checkrJustInstalled,
+      runSfFn,
+      log,
+    });
   }
 
-  const verification = verifyOrg(opts.org, { layers: opts.with, runSfFn });
+  const expectInitialSubscriptions = opts.reset || coreSummary.subscriptionsSkipped === 0;
+  const verification = verifyOrg(opts.org, {
+    repoRoot: REPO_ROOT,
+    orgId: orgInfo.orgId,
+    adminUsername: orgInfo.username,
+    layers: opts.with,
+    expectInitialSubscriptions,
+    verifyWardenUsers: Boolean(wardenSummary && !wardenSummary.usersSkipped),
+    verifyCkrAdmin: Boolean(checkrSummary?.checkrManaged),
+    runSfFn,
+  });
+  for (const warning of verification.warnings || []) {
+    log(`Note: ${warning}`);
+  }
   if (!verification.ok) {
     for (const issue of verification.issues) {
       console.error(`Verify failed: ${issue}`);

@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 
 export const CHECKR_PACKAGE_VERSION_ID = '04tfj000000qEV7AAM';
@@ -96,12 +97,24 @@ export function aliasExists(alias, { runSfFn = runSf } = {}) {
   return rows.some((entry) => entry.alias === alias);
 }
 
-export function createScratchOrg(alias, definitionFile, { runSfFn = runSf } = {}) {
+export function preflightCreateScratchOrg(alias, definitionFile, { runSfFn = runSf } = {}) {
+  if (!existsSync(definitionFile)) {
+    throw new Error(`Scratch org definition file not found: ${definitionFile}`);
+  }
+  try {
+    JSON.parse(readFileSync(definitionFile, 'utf8'));
+  } catch (err) {
+    throw new Error(`Invalid JSON in scratch org definition file ${definitionFile}: ${err.message}`);
+  }
   if (aliasExists(alias, { runSfFn })) {
     throw new Error(
       `Alias "${alias}" already exists. Remove it or omit --create to reuse it.`
     );
   }
+}
+
+export function createScratchOrg(alias, definitionFile, { runSfFn = runSf } = {}) {
+  preflightCreateScratchOrg(alias, definitionFile, { runSfFn });
   runSfFn([
     'org',
     'create',
@@ -116,6 +129,28 @@ export function createScratchOrg(alias, definitionFile, { runSfFn = runSf } = {}
     '15',
     '--json',
   ]);
+}
+
+export async function confirmCreate(
+  alias,
+  definitionFile,
+  { yes = false, input = process.stdin, output = process.stdout } = {}
+) {
+  output.write(`Create scratch org: ${alias} (30 days, from ${definitionFile})\n`);
+  output.write('Warning: This consumes a Dev Hub scratch org slot.\n');
+  if (yes) {
+    return true;
+  }
+  if (!input.isTTY) {
+    throw new Error('Refusing to proceed without interactive confirmation. Re-run with --yes.');
+  }
+  const rl = createInterface({ input, output });
+  try {
+    const answer = (await rl.question('Proceed? [y/N] ')).trim().toLowerCase();
+    return answer === 'y' || answer === 'yes';
+  } finally {
+    rl.close();
+  }
 }
 
 export function getOrgInfo(alias, { runSfFn = runSf } = {}) {
@@ -224,10 +259,49 @@ export function deployMetadata(alias, sourceDir, { runSfFn = runSf } = {}) {
   ]);
 }
 
-export function assignPermissionSet(alias, permsetName, { onBehalfOf, runSfFn = runSf } = {}) {
+export function queryUserId(alias, username, { runSfFn = runSf } = {}) {
+  const safe = String(username).replace(/'/g, "\\'");
+  const res = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    `SELECT Id FROM User WHERE Username = '${safe}' LIMIT 1`,
+    '--json',
+  ]);
+  return res.json?.result?.records?.[0]?.Id || null;
+}
+
+export function hasPermissionSetAssignment(alias, username, permsetName, { runSfFn = runSf } = {}) {
+  const safeUser = String(username).replace(/'/g, "\\'");
+  const safePermset = String(permsetName).replace(/'/g, "\\'");
+  const res = runSfFn([
+    'data',
+    'query',
+    '--target-org',
+    alias,
+    '--query',
+    `SELECT Id FROM PermissionSetAssignment WHERE Assignee.Username = '${safeUser}' AND PermissionSet.Name = '${safePermset}' LIMIT 1`,
+    '--json',
+  ]);
+  return (res.json?.result?.records || []).length > 0;
+}
+
+export function assignPermissionSet(alias, permsetName, { username, onBehalfOf, runSfFn = runSf } = {}) {
+  const targetUsername = onBehalfOf || username;
+  if (targetUsername && hasPermissionSetAssignment(alias, targetUsername, permsetName, { runSfFn })) {
+    return false;
+  }
   const args = ['org', 'assign', 'permset', '--name', permsetName, '--target-org', alias, '--json'];
   if (onBehalfOf) {
     args.push('--on-behalf-of', onBehalfOf);
   }
-  runSfFn(args, { allowFailure: true });
+  const res = runSfFn(args);
+  const failures = res.json?.result?.failures;
+  if (Array.isArray(failures) && failures.length > 0) {
+    const details = failures.map((f) => f.message || f.name || JSON.stringify(f)).join('; ');
+    throw new Error(`Failed to assign permission set "${permsetName}": ${details}`);
+  }
+  return true;
 }

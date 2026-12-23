@@ -3,6 +3,6 @@
     <fullName>Expired_Subscription_Locked</fullName>
     <active>true</active>
     <description>Blocks renewing or repricing a gift subscription while it is Expired.</description>
-    <errorConditionFormula>AND(Status__c = "Expired", OR(ISCHANGED(Next_Renewal_Date__c), ISCHANGED(Renewal_Amount__c)))</errorConditionFormula>
+    <errorConditionFormula>AND(NOT(ISNEW()), Status__c = "Expired", OR(ISCHANGED(Next_Renewal_Date__c), ISCHANGED(Renewal_Amount__c)))</errorConditionFormula>
     <errorMessage>Expired gift subscriptions can't be renewed or repriced.</errorMessage>
 </ValidationRule>

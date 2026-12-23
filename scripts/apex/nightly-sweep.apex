@@ -5,7 +5,7 @@
 Gift_Subscription__c sub = [
   SELECT Id, Name, Status__c, Next_Renewal_Date__c, Gift_End_Date__c
   FROM Gift_Subscription__c
-  WHERE Name = 'GS-01482'
+  WHERE Demo_Key__c = 'bb-sub-gs-01482'
   LIMIT 1
 ];
 Date oldDate = sub.Next_Renewal_Date__c == null ? Date.today() : sub.Next_Renewal_Date__c;

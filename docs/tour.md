@@ -42,8 +42,8 @@ npm install --global @syntax-syllogism/sfd
 Run the Account query through `sf` and then through `sfd`:
 
 ```sh
-sf data query -q "SELECT Name, Industry FROM Account ORDER BY Name LIMIT 5" -o <org>
-sfd query "SELECT Name, Industry FROM Account ORDER BY Name LIMIT 5" --csv -o <org>
+sf data query -q "SELECT Name, Industry FROM Account WHERE Demo_Key__c IN ('bb-acct-hq', 'bb-acct-copper-kettle', 'bb-acct-daily-grind', 'bb-acct-harbor-roasters', 'bb-acct-morning-ritual') ORDER BY Name" -o <org>
+sfd query "SELECT Name, Industry FROM Account WHERE Demo_Key__c IN ('bb-acct-hq', 'bb-acct-copper-kettle', 'bb-acct-daily-grind', 'bb-acct-harbor-roasters', 'bb-acct-morning-ritual') ORDER BY Name" --csv -o <org>
 ```
 
 <!-- live output pending -->
@@ -71,7 +71,7 @@ sf apex run --file scripts/apex/nightly-sweep.apex -o <org>
 Find the record ID for `GS-01482` and inspect it with `sfd record`:
 
 ```sh
-sf data query -q "SELECT Id, Name, Status__c, Next_Renewal_Date__c FROM Gift_Subscription__c WHERE Name = 'GS-01482'" -o <org>
+sf data query -q "SELECT Id, Name, Status__c, Next_Renewal_Date__c FROM Gift_Subscription__c WHERE Demo_Key__c = 'bb-sub-gs-01482'" -o <org>
 sfd record <gs-01482-id> -o <org>
 ```
 
