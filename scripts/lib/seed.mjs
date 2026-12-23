@@ -33,6 +33,14 @@ const WARDEN_USER_SPECS = {
   },
 };
 
+// A new Developer edition org has one spare Salesforce license and three
+// Salesforce Platform licenses. Maya works cases, so she needs the first kind.
+// Alex only works accounts and reports, which a Platform license covers.
+const WARDEN_PROFILE_LICENSES = {
+  'BB Seasonal': 'Salesforce',
+  'BB Seasonal Platform': 'Salesforce Platform',
+};
+
 export function resolveDateOffset(baseDate, offsetDays) {
   const d = new Date(Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth(), baseDate.getUTCDate()));
   d.setUTCDate(d.getUTCDate() + offsetDays);
@@ -530,12 +538,25 @@ function removeGroupMembership(alias, userId, groupDeveloperName, { runSfFn = ru
 
 export function seedWardenLayer(alias, orgId, { repoRoot, runSfFn = runSf, log = console.log } = {}) {
   const hires = JSON.parse(readFileSync(join(repoRoot, 'layers/warden/data/hires.json'), 'utf8'));
-  const free = getFreeLicenses(alias, 'Salesforce', { runSfFn });
-  const neededUsers = hires.filter((h) => !queryUserId(alias, suffixedUsername(h.Username, orgId), { runSfFn }));
+  const neededByLicense = new Map();
+  for (const hire of hires) {
+    if (queryUserId(alias, suffixedUsername(hire.Username, orgId), { runSfFn })) {
+      continue;
+    }
+    const license = WARDEN_PROFILE_LICENSES[hire.ProfileName];
+    if (!license) {
+      throw new Error(`No known license for profile "${hire.ProfileName}" in hires.json.`);
+    }
+    neededByLicense.set(license, (neededByLicense.get(license) || 0) + 1);
+  }
+  const shortages = [...neededByLicense]
+    .map(([license, needed]) => ({ license, needed, free: getFreeLicenses(alias, license, { runSfFn }) }))
+    .filter(({ needed, free }) => needed > free)
+    .map(({ license, needed, free }) => `need ${needed} free ${license} license(s), found ${free}`);
 
-  if (neededUsers.length > free) {
+  if (shortages.length > 0) {
     log(
-      `Skipping Warden demo users: need ${neededUsers.length} free Salesforce license(s), found ${free}. ` +
+      `Skipping Warden demo users: ${shortages.join('; ')}. ` +
         'Metadata and accounts were still deployed.'
     );
     return { usersSkipped: true, users: [], reconciled: 0 };
@@ -1160,11 +1181,13 @@ function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfF
 const LAYER_PREREQUISITES = {
   warden: [
     ['Account.Region__c', 'SELECT Region__c FROM Account LIMIT 1', { mayBeEmpty: true }],
+    ['permission set BB_Demo_Setup', "SELECT Id FROM PermissionSet WHERE Name = 'BB_Demo_Setup'"],
     ['permission set Sales_Console', "SELECT Id FROM PermissionSet WHERE Name = 'Sales_Console'"],
     ['permission set Service_Console', "SELECT Id FROM PermissionSet WHERE Name = 'Service_Console'"],
     ['permission set Reports_Viewer', "SELECT Id FROM PermissionSet WHERE Name = 'Reports_Viewer'"],
     ['permission set Data_Export', "SELECT Id FROM PermissionSet WHERE Name = 'Data_Export'"],
     ['profile BB Seasonal', "SELECT Id FROM Profile WHERE Name = 'BB Seasonal'"],
+    ['profile BB Seasonal Platform', "SELECT Id FROM Profile WHERE Name = 'BB Seasonal Platform'"],
     ['public group Sales_Team', "SELECT Id FROM Group WHERE DeveloperName = 'Sales_Team'"],
     ['queue Support_Cases', "SELECT Id FROM Group WHERE DeveloperName = 'Support_Cases'"],
   ],

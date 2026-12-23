@@ -57,7 +57,7 @@ the target org's username.
 - **`--with warden`:** adds `Account.Region__c`, 40 wholesale region accounts,
   `BB Seasonal`, `Sales_Console`, `Service_Console`, `Reports_Viewer`,
   `Data_Export`, `Sales_Team`, `Support_Cases`, and demo users `Maya Chen` and
-  `Alex Kim` when free Salesforce licenses are available. Does not install
+  `Alex Kim` when one Salesforce and one Salesforce Platform license are free. Does not install
   `warden-base` automatically.
 - **`--with checkr`:** announces and installs the CheckR unlocked package
   (`04tfj000000qEV7AAM`, admins-only), deploys `AccountChecklistTrigger`,

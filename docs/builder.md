@@ -63,16 +63,21 @@ assignments for the selected scope, then runs steps 6 to 8 again.
 
 ## Warden layer (`--with warden`)
 
-- Metadata: `Account.Region__c`, the `BB Seasonal` profile, the `Sales_Console`,
+- Metadata: `Account.Region__c`, the `BB Seasonal` and `BB Seasonal Platform`
+  profiles, the `Sales_Console`,
   `Service_Console`, `Reports_Viewer`, and `Data_Export` permission sets, the
   `Sales_Team` group, and the `Support_Cases` queue. The layer does not install
   `warden-base`.
+- Setup access: `BB_Demo_Setup` gives edit access to `Account.Region__c` and is
+  assigned only to the connecting user. Deploying a field does not grant access
+  to it, and the seed has to write it.
 - Data: 40 wholesale region accounts with `bb-wdn-` keys.
 - Users: `Maya Chen` and `Alex Kim` are created via `User` record creation
   (using the resolved `ProfileId` and org locale/timezone defaults, so it works
-  on both scratch orgs and Developer Edition orgs) when free Salesforce
-  licenses are available. A user is skipped with a message if licenses are
-  short. If a user with the suffixed username already exists, the seed reuses
+  on both scratch orgs and Developer Edition orgs). Maya works cases and needs
+  one free Salesforce license. Alex works only accounts and reports and needs
+  one free Salesforce Platform license. A new Developer edition org has both.
+  If either license is short, both users are skipped with a message. If a user with the suffixed username already exists, the seed reuses
   it.
 - Assignment reconciliation: on every `--with warden` run, the seed ensures the
   intended permission sets and groups on `Maya Chen` and `Alex Kim`, and

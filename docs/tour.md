@@ -159,13 +159,13 @@ npm run demo -- --org <org> --with warden
 
 This adds:
 
-- Profile `BB Seasonal`
+- Profiles `BB Seasonal` (Maya) and `BB Seasonal Platform` (Alex)
 - Permission sets `Sales_Console`, `Service_Console`, `Reports_Viewer`, and
   `Data_Export`
 - Public group `Sales_Team` and queue `Support_Cases`
 - Field `Account.Region__c` plus 40 wholesale accounts in `Pacific Northwest`
 - Users `Maya Chen` and `Alex Kim` (with org-ID-suffixed `.example` usernames)
-  if two free Salesforce licenses are available
+  if one Salesforce and one Salesforce Platform license are free
 - Definition files in `layers/warden/data/` (`personas.json`, `hires.json`,
   `maya.json`)
 
@@ -221,7 +221,9 @@ sf warden access --user Username:<maya-username> --type object --target Case --t
 ```
 
 What to look for: both `Maya Chen` and `Alex Kim` can edit `Account.Region__c`
-through `Sales_Console` (the planted too-broad permission). On `Case`, Maya has
+through `Sales_Console` (the planted too-broad permission). The post shows only
+those two. Here you are in the list as well, through `BB_Demo_Setup`, because
+setup had to fill in the regions as you. On `Case`, Maya has
 read access from `BB Seasonal` and read/create/edit (not delete) from
 `Service_Console`.
 

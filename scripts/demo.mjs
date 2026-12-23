@@ -157,6 +157,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (opts.with.includes('warden')) {
       log('Warden layer: deploying Account.Region__c, permission sets, profile, group, queue.');
       deployMetadata(opts.org, join(REPO_ROOT, 'layers/warden/force-app'), { runSfFn });
+      // Deploying a field does not give the deploying user access to it, and
+      // the seed writes Region__c.
+      assignPermissionSet(opts.org, 'BB_Demo_Setup', {
+        username: orgInfo.username,
+        runSfFn,
+      });
     }
     if (opts.with.includes('checkr')) {
       const checkrStatePath = getCheckrStatePath(REPO_ROOT, orgInfo.orgId, stateDir);

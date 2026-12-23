@@ -285,6 +285,8 @@ export function runOfflineChecks() {
       'GiftRenewalPayments',
       'SalesRep',
       'Support',
+      'BB_Demo_Setup',
+      'BB Seasonal Platform',
       'Sales_Console',
       'Service_Console',
       'Reports_Viewer',

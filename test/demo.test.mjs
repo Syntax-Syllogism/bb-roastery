@@ -13,6 +13,7 @@ import {
   assertAllowedOrg,
   assignPermissionSet,
   deriveOrgSuffix,
+  describeSfFailure,
   isAllowedOrg,
   suffixedUsername,
 } from '../scripts/lib/org.mjs';
@@ -48,7 +49,7 @@ function makeFakeSf({
   aliases = [],
   installedPackages = [],
   freeSalesforceLicenses = 2,
-  freePlatformLicenses = 1,
+  freePlatformLicenses = 3,
   initialUsers = [],
   initialAccounts = [],
   initialSubscriptions = [],
@@ -91,6 +92,7 @@ function makeFakeSf({
       { Id: '0PS000000000006AAA', Name: 'CKR_Admin' },
       { Id: '0PS000000000007AAA', Name: 'CKR_User' },
       { Id: '0PS000000000008AAA', Name: 'BB_Credit_Officer' },
+      { Id: '0PS000000000009AAA', Name: 'BB_Demo_Setup' },
     ],
     groups: [
       { Id: '00G000000000001AAA', DeveloperName: 'Sales_Team' },
@@ -99,6 +101,7 @@ function makeFakeSf({
     profiles: [
       { Id: '00e000000000001AAA', Name: 'System Administrator' },
       { Id: '00e000000000002AAA', Name: 'BB Seasonal' },
+      { Id: '00e000000000009AAA', Name: 'BB Seasonal Platform' },
       { Id: '00e000000000003AAA', Name: 'Standard Platform User' },
       { Id: '00e000000000004AAA', Name: 'Standard User' },
     ],
@@ -264,7 +267,7 @@ function findProfileById(id) {
 
 // Optional-layer metadata exists only after its layer was deployed to this org.
 const LAYER_METADATA = {
-  'layers/warden': ['Region__c', 'Sales_Console', 'Service_Console', 'Reports_Viewer', 'Data_Export', 'BB Seasonal', 'Sales_Team', 'Support_Cases'],
+  'layers/warden': ['Region__c', 'BB_Demo_Setup', 'BB Seasonal Platform', 'Sales_Console', 'Service_Console', 'Reports_Viewer', 'Data_Export', 'BB Seasonal', 'Sales_Team', 'Support_Cases'],
   'layers/checkr': ['BB_Credit_Officer', 'AccountChecklistTrigger'],
 };
 function isDeployed(name) {
@@ -394,7 +397,7 @@ if (args[0] === 'org' && args[1] === 'create' && args[2] === 'user') {
   const def = JSON.parse(entry.definitionContent || '{}');
   if (!def.Username) fail('Missing Username in user definition');
   if (findUserByUsername(def.Username)) fail('Duplicate username: ' + def.Username);
-  const license = def.profileName === 'Standard Platform User' ? 'Salesforce Platform' : 'Salesforce';
+  const license = ['Standard Platform User', 'BB Seasonal Platform'].includes(def.profileName) ? 'Salesforce Platform' : 'Salesforce';
   if (license === 'Salesforce Platform') {
     if (state.freePlatformLicenses < 1) fail('No Salesforce Platform licenses available');
     state.freePlatformLicenses -= 1;
@@ -764,7 +767,7 @@ if (args[0] === 'data' && args[1] === 'create' && args[2] === 'record') {
     if (findUserByUsername(kv.Username)) fail('Duplicate username: ' + kv.Username);
     const profile = findProfileById(kv.ProfileId);
     if (!profile) fail('Profile not found: ' + kv.ProfileId);
-    const license = profile.Name === 'Standard Platform User' ? 'Salesforce Platform' : 'Salesforce';
+    const license = ['Standard Platform User', 'BB Seasonal Platform'].includes(profile.Name) ? 'Salesforce Platform' : 'Salesforce';
     if (license === 'Salesforce Platform') {
       if (state.freePlatformLicenses < 1) fail('No Salesforce Platform licenses available');
       state.freePlatformLicenses -= 1;
@@ -837,7 +840,7 @@ if (args[0] === 'data' && args[1] === 'delete' && args[2] === 'record') {
     if (findUserByUsername(kv.Username)) fail('Duplicate username: ' + kv.Username);
     const profile = findProfileById(kv.ProfileId);
     if (!profile) fail('Profile not found: ' + kv.ProfileId);
-    const license = profile.Name === 'Standard Platform User' ? 'Salesforce Platform' : 'Salesforce';
+    const license = ['Standard Platform User', 'BB Seasonal Platform'].includes(profile.Name) ? 'Salesforce Platform' : 'Salesforce';
     if (license === 'Salesforce Platform') {
       if (state.freePlatformLicenses < 1) fail('No Salesforce Platform licenses available');
       state.freePlatformLicenses -= 1;
@@ -1403,10 +1406,71 @@ test('warden provisions Maya and Alex with org-suffixed usernames and reconciles
   }
 });
 
+test('warden creates both users in a new Developer edition org with one spare Salesforce license', () => {
+  const fake = makeFakeSf({
+    orgRecord: scratchOrgRecord('00Dxx0000001wldEAA'),
+    freeSalesforceLicenses: 1,
+    freePlatformLicenses: 3,
+  });
+  try {
+    const res = runDemo(['--org', 'bb-fake', '--with', 'warden', '--yes'], fake.dir);
+    assert.equal(res.status, 0, res.stderr);
+    assert.doesNotMatch(res.stdout, /Skipping Warden demo users/);
+    const state = fake.readState();
+    const byName = new Map(state.users.map((u) => [u.FirstName, u]));
+    assert.ok(byName.has('Maya'));
+    assert.ok(byName.has('Alex'));
+    assert.equal(state.freeSalesforceLicenses, 0);
+    assert.equal(state.freePlatformLicenses, 2);
+  } finally {
+    fake.cleanup();
+  }
+});
+
+test('warden skips both users when only the Platform license is short', () => {
+  const fake = makeFakeSf({
+    orgRecord: scratchOrgRecord('00Dxx0000001wlpEAA'),
+    freeSalesforceLicenses: 1,
+    freePlatformLicenses: 0,
+  });
+  try {
+    const res = runDemo(['--org', 'bb-fake', '--with', 'warden', '--yes'], fake.dir);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /Skipping Warden demo users: need 1 free Salesforce Platform license\(s\), found 0\./);
+    assert.equal(fake.readState().users.some((u) => u.FirstName === 'Maya'), false);
+  } finally {
+    fake.cleanup();
+  }
+});
+
+test('a failed deploy reports the component errors instead of the CLI update notice', () => {
+  const message = describeSfFailure({
+    status: 1,
+    stderr: 'Warning: @salesforce/cli update available from 2.147.7 to 2.162.7.',
+    parsed: {
+      status: 1,
+      result: {
+        status: 'Failed',
+        details: {
+          componentFailures: [{ componentType: 'Flow', fullName: 'Some_Flow', problem: 'field integrity exception' }],
+        },
+      },
+    },
+  });
+  assert.match(message, /1 component error/);
+  assert.match(message, /Flow Some_Flow: field integrity exception/);
+  assert.doesNotMatch(message, /update available/);
+  assert.equal(
+    describeSfFailure({ status: 1, stderr: 'Warning: @salesforce/cli update available from 1 to 2.' }),
+    'exit code 1'
+  );
+  assert.equal(describeSfFailure({ status: 1, parsed: { message: 'No org found' }, stderr: 'x' }), 'No org found');
+});
+
 test('warden skips users when free Salesforce licenses are insufficient and still succeeds', () => {
   const fake = makeFakeSf({
     orgRecord: scratchOrgRecord('00Dxx0000001wlsEAA'),
-    freeSalesforceLicenses: 1,
+    freeSalesforceLicenses: 0,
   });
   try {
     const res = runDemo(['--org', 'bb-fake', '--with', 'warden', '--yes'], fake.dir);
@@ -1633,7 +1697,7 @@ test('combined --with warden,checkr installs all layers cleanly from scratch', (
   const fake = makeFakeSf({
     orgRecord: scratchOrgRecord(orgId),
     freeSalesforceLicenses: 2,
-    freePlatformLicenses: 1,
+    freePlatformLicenses: 3,
   });
   try {
     const res = runDemo(['--org', 'bb-cmb', '--with', 'warden,checkr', '--yes'], fake.dir);
@@ -1690,7 +1754,7 @@ test('Developer Edition rejects sf org create user and provisions Warden and Che
   const fake = makeFakeSf({
     orgRecord: devEditionOrgRecord(orgId),
     freeSalesforceLicenses: 2,
-    freePlatformLicenses: 1,
+    freePlatformLicenses: 3,
   });
   try {
     // Confirm the fake enforces the real CLI constraint on Developer Edition orgs.

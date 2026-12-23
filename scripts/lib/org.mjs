@@ -6,6 +6,30 @@ export const CHECKR_PACKAGE_VERSION_ID = '04tfj000000qEV7AAM';
 export const CHECKR_PACKAGE_NAME_RE = /^checkr(?:\s|$|[-_])/i;
 export const SUPPORTED_LAYERS = ['warden', 'checkr'];
 
+// sf reports a failed deploy with no top-level message, and prints its update
+// notice on stderr. Look for the component errors first so the real cause shows.
+export function describeSfFailure({ parsed = null, stdout = '', stderr = '', status = null } = {}) {
+  const details = parsed?.result?.details || {};
+  const problems = [details.componentFailures, details.runTestResult?.failures]
+    .flat()
+    .filter(Boolean)
+    .map((f) => {
+      const name = [f.componentType, f.fullName || f.name].filter(Boolean).join(' ');
+      return `${name || 'component'}: ${f.problem || f.message || 'unknown error'}`;
+    });
+  if (problems.length > 0) {
+    const shown = problems.slice(0, 10).map((line) => `\n  - ${line}`);
+    const more = problems.length > 10 ? `\n  (${problems.length - 10} more)` : '';
+    return `${problems.length} component error${problems.length === 1 ? '' : 's'}${shown.join('')}${more}`;
+  }
+  const usefulStderr = stderr
+    .split('\n')
+    .filter((line) => !/update available from/i.test(line))
+    .join('\n')
+    .trim();
+  return parsed?.message || parsed?.result?.errorMessage || usefulStderr || stdout || `exit code ${status}`;
+}
+
 export function runSf(args, { allowFailure = false } = {}) {
   const result = spawnSync('sf', args, {
     encoding: 'utf8',
@@ -33,7 +57,7 @@ export function runSf(args, { allowFailure = false } = {}) {
   }
 
   if (result.status !== 0 && !allowFailure) {
-    const message = parsed?.message || stderr || stdout || `exit code ${result.status}`;
+    const message = describeSfFailure({ parsed, stdout, stderr, status: result.status });
     throw new Error(`sf ${args.slice(0, 3).join(' ')} failed: ${message}`);
   }
 
@@ -109,7 +133,8 @@ export function preflightCreateScratchOrg(alias, definitionFile, { runSfFn = run
   }
   if (aliasExists(alias, { runSfFn })) {
     throw new Error(
-      `Alias "${alias}" already exists. Remove it or omit --create to reuse it.`
+      `Alias "${alias}" already exists. To reuse that org, omit --create. ` +
+        `If it points to an expired org, run "sf alias unset ${alias}" and try again.`
     );
   }
 }

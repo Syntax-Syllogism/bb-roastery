@@ -52,7 +52,7 @@
             <label>Active</label>
         </rules>
     </decisions>
-    <description>Sends a demo reminder email to a .example sink address asynchronously when an Active gift subscription is updated.</description>
+    <description>Sends a demo reminder email to a .example sink address asynchronously when the renewal date changes on an Active gift subscription.</description>
     <environments>Default</environments>
     <interviewLabel>Gift Renewal Reminder Email {!$Flow.CurrentDateTime}</interviewLabel>
     <label>Gift Renewal Reminder Email</label>
@@ -78,6 +78,14 @@
     <start>
         <locationX>50</locationX>
         <locationY>0</locationY>
+        <filterLogic>and</filterLogic>
+        <filters>
+            <field>Next_Renewal_Date__c</field>
+            <operator>IsChanged</operator>
+            <value>
+                <booleanValue>true</booleanValue>
+            </value>
+        </filters>
         <object>Gift_Subscription__c</object>
         <recordTriggerType>Update</recordTriggerType>
         <scheduledPaths>
