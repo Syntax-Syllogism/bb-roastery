@@ -191,7 +191,11 @@ sf warden persona import --input layers/warden/data/personas.json --target-org <
 ### Part 2 — Provisioning (`Maya Chen` and `Alex Kim`)
 
 `Maya Chen` belongs to `SalesRep` and `Support`; `Alex Kim` belongs to
-`SalesRep`. Preview provisioning with your org-suffixed user definition:
+`SalesRep`. The `Username` values in `layers/warden/data/hires.json` and
+`maya.json` are unsuffixed. Write a copy of each with the org suffix added before
+the `@` (the rule is in [builder.md](builder.md#usernames)), and use those copies
+for `<rendered-hires.json>` and `<rendered-maya.json>` below. Preview provisioning
+with your org-suffixed user definition:
 
 ```sh
 sf warden provision --users-def <rendered-hires.json> \

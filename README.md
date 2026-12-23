@@ -52,7 +52,8 @@ the target org's username.
   `Gift_Subscription_Defaults` (with the intentional tour bug),
   `Expired_Subscription_Locked`, `Gift_Subscription_Renewal`,
   `Gift_Renewal_Reminder_Email` (`.example` recipient only), and seeds 5 named
-  accounts plus 60 gift subscriptions (including `GS-01482`).
+  accounts plus 60 gift subscriptions (including `GS-01482`). It also assigns the
+  `Gift_Subscriptions` permission set to the connecting user.
 - **`--with warden`:** adds `Account.Region__c`, 40 wholesale region accounts,
   `BB Seasonal`, `Sales_Console`, `Service_Console`, `Reports_Viewer`,
   `Data_Export`, `Sales_Team`, `Support_Cases`, and demo users `Maya Chen` and
@@ -63,12 +64,17 @@ the target org's username.
   `BB_Credit_Vetting`, and `BB_Credit_Officer`, creates `Priya Shah` when a free
   Salesforce Platform license is available, and seeds the `Wholesale Buyer Onboarding`
   template on `Daily Grind Café Group`.
+  It also removes two profile grants for `CKR_BypassGate` and
+  `CKR_Audit_Maintenance`, assigns `CKR_Admin` to the connecting user, and sets
+  account types and owners on four accounts. `--reset` does not undo these.
+  The full list of side effects is in [docs/builder.md](docs/builder.md).
 
 ## Safety
 
 - Refuses to run without `--org <alias>`. Never uses the default org.
-- Queries `Organization` before any write and allows only **scratch orgs** and
-  **Developer Edition** orgs. There is no override flag.
+- With `--create`, the scratch org is created first. Then the script queries
+  `Organization` before any deploy, seed, or reset, and allows only **scratch
+  orgs** and **Developer Edition** orgs. There is no override flag.
 - Prints the target org's username and asks for confirmation unless `--yes` is
   passed.
 - Tags seeded Accounts and `Gift_Subscription__c` records with `Demo_Key__c`
@@ -85,6 +91,15 @@ Run offline checks and tests (no org required):
 npm run demo:check
 npm test
 ```
+
+## Documentation
+
+- [docs/builder.md](docs/builder.md): builder flags, run sequence, layers,
+  side effects, reset, and verify checks.
+- [docs/development.md](docs/development.md): offline checks, CI, public repo
+  hygiene, and work items.
+- [docs/tour.md](docs/tour.md): the published-post walkthrough.
+- [AGENTS.md](AGENTS.md): orientation and hard rules for coding agents.
 
 ## Working with aloop
 
