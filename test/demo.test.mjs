@@ -23,6 +23,7 @@ import {
   getCheckrStatePath,
   markCheckrPackageInstalled,
   recordCheckrInstallIntent,
+  resetDemoData,
   resolveDateOffset,
   restoreCheckrState,
   seedCheckrLayer,
@@ -2227,6 +2228,265 @@ test('CheckR package identity detection refuses different external versions and 
   } finally {
     fake2.cleanup();
     rmSync(stateDir2, { recursive: true, force: true });
+  }
+});
+
+function snapshotDemoState(fake) {
+  const s = fake.readState();
+  return {
+    accounts: s.accounts
+      .map((a) => ({ Id: a.Id, Demo_Key__c: a.Demo_Key__c, Type: a.Type }))
+      .sort((a, b) => a.Demo_Key__c.localeCompare(b.Demo_Key__c)),
+    subscriptions: s.subscriptions
+      .map((sub) => ({ Id: sub.Id, Demo_Key__c: sub.Demo_Key__c, Status__c: sub.Status__c }))
+      .sort((a, b) => a.Demo_Key__c.localeCompare(b.Demo_Key__c)),
+    instances: s.instances
+      .map((i) => ({ Id: i.Id, CKR_ParentRecordId__c: i.CKR_ParentRecordId__c }))
+      .sort((a, b) => a.Id.localeCompare(b.Id)),
+    permissionSetAssignments: s.permissionSetAssignments
+      .map((p) => ({ Id: p.Id, AssigneeId: p.AssigneeId, PermissionSetName: p.PermissionSetName }))
+      .sort((a, b) => a.Id.localeCompare(b.Id)),
+    groupMembers: s.groupMembers
+      .map((g) => ({ Id: g.Id, UserOrGroupId: g.UserOrGroupId, GroupDeveloperName: g.GroupDeveloperName }))
+      .sort((a, b) => a.Id.localeCompare(b.Id)),
+  };
+}
+
+function isMutatingSfCall(args) {
+  return (
+    (args[0] === 'data' && ['create', 'update', 'delete', 'upsert'].includes(args[1])) ||
+    (args[0] === 'org' && args[1] === 'assign') ||
+    (args[0] === 'package' && args[1] === 'install') ||
+    (args[0] === 'project' && args[1] === 'deploy') ||
+    (args[0] === 'apex' && args[1] === 'run')
+  );
+}
+
+test('--reset --with checkr validates CheckR prerequisites before any writes and preserves existing state', async () => {
+  // 1. Upgraded demo-managed CheckR package: both demoMain and direct resetDemoData refuse.
+  const orgIdUpgraded = '00Dxx0000001rupgAA';
+  const stateDirUpgraded = mkdtempSync(join(tmpdir(), 'bb-ckr-rupg-'));
+  const fakeUpgraded = makeFakeSf({
+    orgRecord: scratchOrgRecord(orgIdUpgraded),
+    freePlatformLicenses: 1,
+  });
+  try {
+    const setupCode = await demoMain(['--org', 'bb-rupg', '--with', 'checkr', '--yes'], {
+      runSfFn: fakeUpgraded.runSfFn,
+      stateDir: stateDirUpgraded,
+      log: () => {},
+    });
+    assert.equal(setupCode, 0);
+
+    fakeUpgraded.writeState((s) => {
+      s.installedPackages = [
+        {
+          SubscriberPackageId: '033fj000000CHK1AAA',
+          SubscriberPackageName: 'CheckR Renamed',
+          SubscriberPackageVersionId: '04tfj000000NEW2AAA',
+          SubscriberPackageVersionNumber: '0.2.2.1',
+        },
+      ];
+    });
+
+    const before = snapshotDemoState(fakeUpgraded);
+    assert.equal(before.accounts.length, 5);
+    assert.equal(before.subscriptions.length, 60);
+    assert.equal(before.instances.length, 1);
+    assert.ok(before.permissionSetAssignments.some((p) => p.PermissionSetName === 'CKR_User'));
+    const callsBefore = fakeUpgraded.readCalls().length;
+
+    await assert.rejects(
+      () =>
+        demoMain(['--org', 'bb-rupg', '--reset', '--with', 'checkr', '--yes'], {
+          runSfFn: fakeUpgraded.runSfFn,
+          stateDir: stateDirUpgraded,
+          log: () => {},
+        }),
+      /Incompatible CheckR package version installed.*04tfj000000NEW2AAA/
+    );
+    assert.throws(
+      () =>
+        resetDemoData('bb-rupg', orgIdUpgraded, {
+          repoRoot: REPO_ROOT,
+          layers: ['checkr'],
+          stateDir: stateDirUpgraded,
+          runSfFn: fakeUpgraded.runSfFn,
+        }),
+      /Incompatible CheckR package version installed.*04tfj000000NEW2AAA/
+    );
+    // Core-only reset still detects the upgraded package version-independently.
+    await assert.rejects(
+      () =>
+        demoMain(['--org', 'bb-rupg', '--reset', '--yes'], {
+          runSfFn: fakeUpgraded.runSfFn,
+          stateDir: stateDirUpgraded,
+          log: () => {},
+        }),
+      /Refusing core-only --reset.*Daily Grind/
+    );
+
+    assert.deepEqual(snapshotDemoState(fakeUpgraded), before);
+    const newCalls = fakeUpgraded.readCalls().slice(callsBefore);
+    assert.equal(
+      newCalls.some((c) => isMutatingSfCall(c.args)),
+      false,
+      'Must perform zero mutating sf calls when refusing reset on an upgraded CheckR package'
+    );
+  } finally {
+    fakeUpgraded.cleanup();
+    rmSync(stateDirUpgraded, { recursive: true, force: true });
+  }
+
+  // 2. External incompatible CheckR package (no demo state file): refuses and preserves records/assignments.
+  const orgIdExt = '00Dxx0000001rextAA';
+  const stateDirExt = mkdtempSync(join(tmpdir(), 'bb-ckr-rext-'));
+  const fakeExt = makeFakeSf({
+    orgRecord: devEditionOrgRecord(orgIdExt),
+    installedPackages: [
+      {
+        SubscriberPackageId: '033fj000000EXT1AAA',
+        SubscriberPackageName: 'CheckR',
+        SubscriberPackageVersionId: '04tfj000000OLD1AAA',
+        SubscriberPackageVersionNumber: '0.1.0.1',
+      },
+    ],
+  });
+  try {
+    assert.equal(
+      await demoMain(['--org', 'bb-rext', '--yes'], {
+        runSfFn: fakeExt.runSfFn,
+        stateDir: stateDirExt,
+        log: () => {},
+      }),
+      0
+    );
+    fakeExt.writeState((s) => {
+      const dgId = s.accounts.find((a) => a.Demo_Key__c === 'bb-acct-daily-grind').Id;
+      s.instances.push({
+        Id: 'a11EXTINST00001AAA',
+        CKR_ParentObjectApiName__c: 'Account',
+        CKR_ParentRecordId__c: dgId,
+        CKR_ChecklistTemplate__c: 'a10EXTTPL000001AAA',
+      });
+    });
+
+    const before = snapshotDemoState(fakeExt);
+    const callsBefore = fakeExt.readCalls().length;
+    await assert.rejects(
+      () =>
+        demoMain(['--org', 'bb-rext', '--reset', '--with', 'checkr', '--yes'], {
+          runSfFn: fakeExt.runSfFn,
+          stateDir: stateDirExt,
+          log: () => {},
+        }),
+      /Incompatible CheckR package version already installed.*04tfj000000OLD1AAA/
+    );
+    assert.deepEqual(snapshotDemoState(fakeExt), before);
+    assert.equal(existsSync(getCheckrStatePath(REPO_ROOT, orgIdExt, stateDirExt)), false);
+    assert.equal(
+      fakeExt.readCalls().slice(callsBefore).some((c) => isMutatingSfCall(c.args)),
+      false
+    );
+  } finally {
+    fakeExt.cleanup();
+    rmSync(stateDirExt, { recursive: true, force: true });
+  }
+
+  // 3. Absent CheckR package: refuses --reset --with checkr before deleting core data or installing package.
+  const orgIdMissing = '00Dxx0000001rabsAA';
+  const stateDirMissing = mkdtempSync(join(tmpdir(), 'bb-ckr-rabs-'));
+  const fakeMissing = makeFakeSf({
+    orgRecord: scratchOrgRecord(orgIdMissing),
+    installedPackages: [],
+  });
+  try {
+    assert.equal(
+      await demoMain(['--org', 'bb-rabs', '--yes'], {
+        runSfFn: fakeMissing.runSfFn,
+        stateDir: stateDirMissing,
+        log: () => {},
+      }),
+      0
+    );
+
+    const before = snapshotDemoState(fakeMissing);
+    const callsBefore = fakeMissing.readCalls().length;
+    await assert.rejects(
+      () =>
+        demoMain(['--org', 'bb-rabs', '--reset', '--with', 'checkr', '--yes'], {
+          runSfFn: fakeMissing.runSfFn,
+          stateDir: stateDirMissing,
+          log: () => {},
+        }),
+      /Refusing --reset --with checkr because CheckR .* is not installed/
+    );
+    assert.throws(
+      () =>
+        resetDemoData('bb-rabs', orgIdMissing, {
+          repoRoot: REPO_ROOT,
+          layers: ['checkr'],
+          stateDir: stateDirMissing,
+          runSfFn: fakeMissing.runSfFn,
+        }),
+      /Refusing --reset --with checkr because CheckR .* is not installed/
+    );
+    assert.deepEqual(snapshotDemoState(fakeMissing), before);
+    assert.equal(existsSync(getCheckrStatePath(REPO_ROOT, orgIdMissing, stateDirMissing)), false);
+    assert.equal(
+      fakeMissing.readCalls().slice(callsBefore).some((c) => isMutatingSfCall(c.args)),
+      false,
+      'Must not install package or delete records when CheckR is absent during --reset --with checkr'
+    );
+  } finally {
+    fakeMissing.cleanup();
+    rmSync(stateDirMissing, { recursive: true, force: true });
+  }
+
+  // 4. Colliding non-demo template at the pinned CheckR version: refuses before any reset writes.
+  const orgIdCol = '00Dxx0000001rcolAA';
+  const stateDirCol = mkdtempSync(join(tmpdir(), 'bb-ckr-rcol-'));
+  const fakeCol = makeFakeSf({
+    orgRecord: devEditionOrgRecord(orgIdCol),
+    installedPackages: [CHECKR_PACKAGE_VERSION_ID],
+    initialTemplates: [
+      {
+        Id: 'a10COLLIDE00001AAA',
+        CKR_DeveloperName__c: CHECKR_TEMPLATE_DEVELOPER_NAME,
+        CKR_Description__c: 'External customer onboarding template',
+        CKR_Active__c: false,
+        CKR_Status__c: 'Draft',
+      },
+    ],
+  });
+  try {
+    assert.equal(
+      await demoMain(['--org', 'bb-rcol', '--yes'], {
+        runSfFn: fakeCol.runSfFn,
+        stateDir: stateDirCol,
+        log: () => {},
+      }),
+      0
+    );
+    const before = snapshotDemoState(fakeCol);
+    const callsBefore = fakeCol.readCalls().length;
+    await assert.rejects(
+      () =>
+        demoMain(['--org', 'bb-rcol', '--reset', '--with', 'checkr', '--yes'], {
+          runSfFn: fakeCol.runSfFn,
+          stateDir: stateDirCol,
+          log: () => {},
+        }),
+      /CheckR template collision/
+    );
+    assert.deepEqual(snapshotDemoState(fakeCol), before);
+    assert.equal(
+      fakeCol.readCalls().slice(callsBefore).some((c) => isMutatingSfCall(c.args)),
+      false
+    );
+  } finally {
+    fakeCol.cleanup();
+    rmSync(stateDirCol, { recursive: true, force: true });
   }
 });
 

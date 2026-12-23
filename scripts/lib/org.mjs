@@ -252,6 +252,33 @@ export function formatInstalledPackage(pkgRow) {
   return parts.join(' ') || 'unknown';
 }
 
+export function assertCompatibleCheckrPackage(
+  installedCheckr,
+  { hasDemoState = false, required = false, alias = null } = {}
+) {
+  if (!installedCheckr) {
+    if (required) {
+      const target = alias ? ` on ${alias}` : '';
+      throw new Error(
+        `Refusing --reset --with checkr because CheckR (${CHECKR_PACKAGE_VERSION_ID}) is not installed${target}. ` +
+          'Run without --reset first to install the CheckR layer, or omit --with checkr.'
+      );
+    }
+    return;
+  }
+  if (installedCheckr.SubscriberPackageVersionId === CHECKR_PACKAGE_VERSION_ID) {
+    return;
+  }
+  const installedLabel = formatInstalledPackage(installedCheckr);
+  throw new Error(
+    hasDemoState
+      ? `Incompatible CheckR package version installed (${installedLabel}). ` +
+        `This demo pins ${CHECKR_PACKAGE_VERSION_ID} and refuses to overwrite or modify the upgraded installation.`
+      : `Incompatible CheckR package version already installed (${installedLabel}). ` +
+        `This demo pins ${CHECKR_PACKAGE_VERSION_ID} and refuses to upgrade or claim ownership of an existing CheckR installation.`
+  );
+}
+
 export function isPackageInstalled(alias, versionId, { runSfFn = runSf } = {}) {
   const res = runSfFn(['package', 'installed', 'list', '--target-org', alias, '--json']);
   const rows = res.json?.result || [];
@@ -265,12 +292,7 @@ export function installCheckrPackage(
   log(`CheckR layer package: unlocked package version ${CHECKR_PACKAGE_VERSION_ID} (admins-only access).`);
   const existing = findInstalledCheckrPackage(alias, { expectedPackageId, runSfFn });
   if (existing) {
-    if (existing.SubscriberPackageVersionId !== CHECKR_PACKAGE_VERSION_ID) {
-      throw new Error(
-        `Incompatible CheckR package version already installed (${formatInstalledPackage(existing)}). ` +
-          `This demo pins ${CHECKR_PACKAGE_VERSION_ID} and refuses to upgrade or claim ownership of an existing CheckR installation.`
-      );
-    }
+    assertCompatibleCheckrPackage(existing, { hasDemoState: false });
     log('CheckR package already installed; skipping.');
     return false;
   }

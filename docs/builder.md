@@ -154,6 +154,10 @@ exact `Demo_Key__c` lists (never a broad prefix query):
   non-demo instance (including unmarked templates, other template names, or
   instances on any other Account in scope) stops the reset before anything is
   deleted.
+- With `--with checkr`, before any reset writes, the builder also requires the
+  pinned CheckR package version (`04tfj000000qEV7AAM`) to be installed and
+  refuses colliding non-demo templates. Absent or incompatible CheckR packages
+  stop the reset before deleting any records or assignments.
 - Always (core scope): the 60 core `Gift_Subscription__c` records and 5 core
   `Account` records. If demo CheckR checklist instance(s) depend on
   `Daily Grind Café Group` (`bb-acct-daily-grind`), a core-only `--reset` stops

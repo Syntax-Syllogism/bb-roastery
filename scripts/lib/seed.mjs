@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   CHECKR_PACKAGE_VERSION_ID,
+  assertCompatibleCheckrPackage,
   assignPermissionSet,
   deriveOrgSuffix,
   findInstalledCheckrPackage,
@@ -991,9 +992,13 @@ function isDemoCheckrInstance(rec, parentDemoKey) {
 function preflightCheckrResetDependencies(
   alias,
   accountKeys,
-  { includeCheckrLayer = false, expectedPackageId = null, runSfFn = runSf } = {}
+  { includeCheckrLayer = false, expectedPackageId = null, installedCheckr = undefined, runSfFn = runSf } = {}
 ) {
-  if (!findInstalledCheckrPackage(alias, { expectedPackageId, runSfFn })) {
+  const pkg =
+    installedCheckr !== undefined
+      ? installedCheckr
+      : findInstalledCheckrPackage(alias, { expectedPackageId, runSfFn });
+  if (!pkg) {
     return [];
   }
   const acctIdsByKey = queryAccountIdsByDemoKey(alias, accountKeys, { runSfFn });
@@ -1152,7 +1157,11 @@ function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfF
   return removed;
 }
 
-export function resetDemoData(alias, orgId, { repoRoot, layers = [], stateDir, runSfFn = runSf } = {}) {
+export function resetDemoData(
+  alias,
+  orgId,
+  { repoRoot, layers = [], stateDir, installedCheckr = undefined, runSfFn = runSf } = {}
+) {
   const coreAccounts = JSON.parse(readFileSync(join(repoRoot, 'data/accounts.json'), 'utf8'));
   const coreSubs = JSON.parse(readFileSync(join(repoRoot, 'data/subscriptions.json'), 'utf8'));
 
@@ -1164,9 +1173,24 @@ export function resetDemoData(alias, orgId, { repoRoot, layers = [], stateDir, r
   const subKeys = coreSubs.map((s) => s.Demo_Key__c);
 
   const checkrState = readCheckrState(getCheckrStatePath(repoRoot, orgId, stateDir));
+  const resolvedCheckr =
+    installedCheckr !== undefined
+      ? installedCheckr
+      : findInstalledCheckrPackage(alias, {
+          expectedPackageId: checkrState?.subscriberPackageId || null,
+          runSfFn,
+        });
+  if (layers.includes('checkr')) {
+    assertCompatibleCheckrPackage(resolvedCheckr, {
+      hasDemoState: Boolean(checkrState),
+      required: true,
+      alias,
+    });
+    assertCheckrTemplateOwnership(alias, { runSfFn });
+  }
   const demoInstancesToDelete = preflightCheckrResetDependencies(alias, accountKeys, {
     includeCheckrLayer: layers.includes('checkr'),
-    expectedPackageId: checkrState?.subscriberPackageId || null,
+    installedCheckr: resolvedCheckr,
     runSfFn,
   });
 

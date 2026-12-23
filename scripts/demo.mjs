@@ -3,13 +3,13 @@ import { fileURLToPath } from 'node:url';
 import {
   CHECKR_PACKAGE_VERSION_ID,
   SUPPORTED_LAYERS,
+  assertCompatibleCheckrPackage,
   assignPermissionSet,
   confirmCreate,
   confirmOrg,
   createScratchOrg,
   deployMetadata,
   findInstalledCheckrPackage,
-  formatInstalledPackage,
   getOrgInfo,
   installCheckrPackage,
   preflightCreateScratchOrg,
@@ -120,11 +120,26 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 
   let checkrJustInstalled = false;
   if (opts.reset) {
+    let installedCheckr;
+    if (opts.with.includes('checkr')) {
+      const checkrStatePath = getCheckrStatePath(REPO_ROOT, orgInfo.orgId, stateDir);
+      const existingCheckrState = readCheckrState(checkrStatePath);
+      installedCheckr = findInstalledCheckrPackage(opts.org, {
+        expectedPackageId: existingCheckrState?.subscriberPackageId || null,
+        runSfFn,
+      });
+      assertCompatibleCheckrPackage(installedCheckr, {
+        hasDemoState: Boolean(existingCheckrState),
+        required: true,
+        alias: opts.org,
+      });
+    }
     log(`Resetting demo records on ${opts.org}...`);
     const result = resetDemoData(opts.org, orgInfo.orgId, {
       repoRoot: REPO_ROOT,
       layers: opts.with,
       stateDir,
+      installedCheckr,
       runSfFn,
     });
     log(
@@ -165,14 +180,9 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
           installedVersionId: afterInstall?.SubscriberPackageVersionId || CHECKR_PACKAGE_VERSION_ID,
         });
       } else if (installedCheckr.SubscriberPackageVersionId !== CHECKR_PACKAGE_VERSION_ID) {
-        const installedLabel = formatInstalledPackage(installedCheckr);
-        throw new Error(
-          existingCheckrState
-            ? `Incompatible CheckR package version installed (${installedLabel}). ` +
-              `This demo pins ${CHECKR_PACKAGE_VERSION_ID} and refuses to overwrite or modify the upgraded installation.`
-            : `Incompatible CheckR package version already installed (${installedLabel}). ` +
-              `This demo pins ${CHECKR_PACKAGE_VERSION_ID} and refuses to upgrade or claim ownership of an existing CheckR installation.`
-        );
+        assertCompatibleCheckrPackage(installedCheckr, {
+          hasDemoState: Boolean(existingCheckrState),
+        });
       } else if (existingCheckrState) {
         log(`CheckR layer package: unlocked package version ${CHECKR_PACKAGE_VERSION_ID} (admins-only access).`);
         log('CheckR package already installed; resuming demo-managed setup.');

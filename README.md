@@ -88,7 +88,8 @@ the target org's username.
 - Tags seeded Accounts and `Gift_Subscription__c` records with `Demo_Key__c`
   (`bb-...`). `--reset` deletes only exact keys in the requested layer scope,
   preflights every Account in scope for dependent CheckR checklist instances
-  before writing (in both core-only and `--with checkr` modes), and refuses
+  before writing (in both core-only and `--with checkr` modes), requires the
+  pinned CheckR package version when `--with checkr` is selected, and refuses
   non-demo dependencies or a core-only reset with demo CheckR instances.
 - Uses `.example` domains for all demo emails and reminder recipients.
 
