@@ -158,6 +158,10 @@ exact `Demo_Key__c` lists (never a broad prefix query):
   pinned CheckR package version (`04tfj000000qEV7AAM`) to be installed and
   refuses colliding non-demo templates. Absent or incompatible CheckR packages
   stop the reset before deleting any records or assignments.
+- With `--with warden` or `--with checkr`, the builder first checks that the
+  layer's metadata is in the org, because reset doesn't deploy. If any is
+  missing, it stops before deleting anything and tells you to build the layer
+  with `--with` and without `--reset`.
 - Always (core scope): the 60 core `Gift_Subscription__c` records and 5 core
   `Account` records. If demo CheckR checklist instance(s) depend on
   `Daily Grind Café Group` (`bb-acct-daily-grind`), a core-only `--reset` stops

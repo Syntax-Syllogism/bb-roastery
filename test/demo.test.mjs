@@ -262,8 +262,18 @@ function findProfileById(id) {
   return state.profiles.find((p) => p.Id === id) || null;
 }
 
+// Optional-layer metadata exists only after its layer was deployed to this org.
+const LAYER_METADATA = {
+  'layers/warden': ['Region__c', 'Sales_Console', 'Service_Console', 'Reports_Viewer', 'Data_Export', 'BB Seasonal', 'Sales_Team', 'Support_Cases'],
+  'layers/checkr': ['BB_Credit_Officer', 'AccountChecklistTrigger'],
+};
+function isDeployed(name) {
+  const layer = Object.keys(LAYER_METADATA).find((l) => LAYER_METADATA[l].includes(name));
+  return !layer || state.deployedSources.some((s) => s.includes(layer));
+}
+
 function findProfileByName(name) {
-  return state.profiles.find((p) => p.Name === name) || null;
+  return state.profiles.find((p) => p.Name === name && isDeployed(name)) || null;
 }
 
 function findUserById(id) {
@@ -279,7 +289,7 @@ function findPermsetById(id) {
 }
 
 function findPermsetByName(name) {
-  return state.permissionSets.find((p) => p.Name === name) || null;
+  return state.permissionSets.find((p) => p.Name === name && isDeployed(name)) || null;
 }
 
 function findGroupById(id) {
@@ -287,7 +297,7 @@ function findGroupById(id) {
 }
 
 function findGroupByName(name) {
-  return state.groups.find((g) => g.DeveloperName === name) || null;
+  return state.groups.find((g) => g.DeveloperName === name && isDeployed(name)) || null;
 }
 
 function adminHasBypassGate() {
@@ -483,6 +493,16 @@ if (args[0] === 'data' && args[1] === 'query') {
     fail('Unexpected UserLicense query: ' + q);
   }
 
+  if (/FROM ApexTrigger\\b/i.test(q)) {
+    const name = parseEq(q, 'Name');
+    out({ status: 0, result: { records: isDeployed(name) ? [{ Id: '01q000000000001AAA' }] : [] } });
+  }
+
+  if (/SELECT Region__c FROM Account\\b/i.test(q)) {
+    if (!isDeployed('Region__c')) fail("No such column 'Region__c' on entity 'Account'");
+    out({ status: 0, result: { records: state.accounts.slice(0, 1) } });
+  }
+
   if (/FROM Account\\b/i.test(q)) {
     const inKeys = parseInList(q, 'Demo_Key__c');
     const eqKey = parseEq(q, 'Demo_Key__c');
@@ -637,6 +657,7 @@ if (args[0] === 'data' && args[1] === 'upsert' && args[2] === 'bulk') {
   }
   const rows = parseCsv(entry.fileContent || '');
   if (sobject === 'Account') {
+    if (rows.some((row) => 'Region__c' in row) && !isDeployed('Region__c')) fail('Field name not found : Region__c');
     for (const row of rows) {
       const existing = state.accounts.find((a) => a.Demo_Key__c === row.Demo_Key__c);
       if (existing) {
@@ -1283,6 +1304,7 @@ test('assignPermissionSet skips existing, propagates failures, and catches parti
     orgRecord: scratchOrgRecord('00Dxx0000001psaEAA'),
     permsetFailures: { Reports_Viewer: 'License mismatch' },
   });
+  fake.writeState((s) => s.deployedSources.push('layers/warden/force-app'));
   try {
     // First assignment succeeds.
     assert.equal(
@@ -2487,6 +2509,47 @@ test('--reset --with checkr validates CheckR prerequisites before any writes and
   } finally {
     fakeCol.cleanup();
     rmSync(stateDirCol, { recursive: true, force: true });
+  }
+});
+
+test('--reset refuses a layer whose metadata was never deployed and deletes nothing', async () => {
+  const pinnedCheckr = {
+    SubscriberPackageId: '033fj000000CHK1AAA',
+    SubscriberPackageName: 'CheckR',
+    SubscriberPackageVersionId: CHECKR_PACKAGE_VERSION_ID,
+    SubscriberPackageVersionNumber: '0.2.1.1',
+  };
+  const cases = [
+    { layer: 'warden', orgId: '00Dxx0000001rmwaAA', installedPackages: [], expected: /warden layer is not fully deployed.*Account\.Region__c/ },
+    { layer: 'checkr', orgId: '00Dxx0000001rmckAA', installedPackages: [pinnedCheckr], expected: /checkr layer is not fully deployed.*BB_Credit_Officer/ },
+  ];
+  for (const { layer, orgId, installedPackages, expected } of cases) {
+    const stateDir = mkdtempSync(join(tmpdir(), 'bb-missing-layer-'));
+    const fake = makeFakeSf({ orgRecord: scratchOrgRecord(orgId), installedPackages });
+    const deps = { runSfFn: fake.runSfFn, stateDir, log: () => {} };
+    try {
+      assert.equal(await demoMain(['--org', 'bb-core', '--yes'], deps), 0);
+      const before = snapshotDemoState(fake);
+      assert.equal(before.accounts.length, 5);
+      assert.equal(before.subscriptions.length, 60);
+      const callsBefore = fake.readCalls().length;
+
+      await assert.rejects(() => demoMain(['--org', 'bb-core', '--reset', '--with', layer, '--yes'], deps), expected);
+      assert.throws(
+        () => resetDemoData('bb-core', orgId, { repoRoot: REPO_ROOT, layers: [layer], stateDir, runSfFn: fake.runSfFn }),
+        expected
+      );
+
+      assert.deepEqual(snapshotDemoState(fake), before);
+      assert.equal(fake.readCalls().slice(callsBefore).some((c) => isMutatingSfCall(c.args)), false);
+
+      // The advice in the message works: deploy the layer, then reset.
+      assert.equal(await demoMain(['--org', 'bb-core', '--with', layer, '--yes'], deps), 0);
+      assert.equal(await demoMain(['--org', 'bb-core', '--reset', '--with', layer, '--yes'], deps), 0);
+    } finally {
+      fake.cleanup();
+      rmSync(stateDir, { recursive: true, force: true });
+    }
   }
 });
 

@@ -1157,6 +1157,48 @@ function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfF
   return removed;
 }
 
+const LAYER_PREREQUISITES = {
+  warden: [
+    ['Account.Region__c', 'SELECT Region__c FROM Account LIMIT 1', { mayBeEmpty: true }],
+    ['permission set Sales_Console', "SELECT Id FROM PermissionSet WHERE Name = 'Sales_Console'"],
+    ['permission set Service_Console', "SELECT Id FROM PermissionSet WHERE Name = 'Service_Console'"],
+    ['permission set Reports_Viewer', "SELECT Id FROM PermissionSet WHERE Name = 'Reports_Viewer'"],
+    ['permission set Data_Export', "SELECT Id FROM PermissionSet WHERE Name = 'Data_Export'"],
+    ['profile BB Seasonal', "SELECT Id FROM Profile WHERE Name = 'BB Seasonal'"],
+    ['public group Sales_Team', "SELECT Id FROM Group WHERE DeveloperName = 'Sales_Team'"],
+    ['queue Support_Cases', "SELECT Id FROM Group WHERE DeveloperName = 'Support_Cases'"],
+  ],
+  checkr: [
+    ['permission set BB_Credit_Officer', "SELECT Id FROM PermissionSet WHERE Name = 'BB_Credit_Officer'"],
+    ['trigger AccountChecklistTrigger', "SELECT Id FROM ApexTrigger WHERE Name = 'AccountChecklistTrigger'"],
+  ],
+};
+
+/**
+ * Reset deletes data and then seeds it again without deploying. Refuse before
+ * the first write when a selected layer's metadata is missing, because the
+ * re-seed would fail after the delete. Any failed probe counts as missing.
+ */
+export function assertLayerMetadataDeployed(alias, layers, { runSfFn = runSf } = {}) {
+  for (const layer of layers) {
+    const missing = (LAYER_PREREQUISITES[layer] || [])
+      .filter(([, query, { mayBeEmpty = false } = {}]) => {
+        const res = runSfFn(['data', 'query', '--target-org', alias, '--query', query, '--json'], {
+          allowFailure: true,
+        });
+        const records = res.json?.result?.records;
+        return !Array.isArray(records) || (!mayBeEmpty && records.length === 0);
+      })
+      .map(([label]) => label);
+    if (missing.length > 0) {
+      throw new Error(
+        `Refusing --reset: the ${layer} layer is not fully deployed on "${alias}" (could not find ${missing.join(', ')}). ` +
+          `Nothing was deleted. Run "npm run demo -- --org ${alias} --with ${layer}" first.`
+      );
+    }
+  }
+}
+
 export function resetDemoData(
   alias,
   orgId,
@@ -1188,6 +1230,7 @@ export function resetDemoData(
     });
     assertCheckrTemplateOwnership(alias, { runSfFn });
   }
+  assertLayerMetadataDeployed(alias, layers, { runSfFn });
   const demoInstancesToDelete = preflightCheckrResetDependencies(alias, accountKeys, {
     includeCheckrLayer: layers.includes('checkr'),
     installedCheckr: resolvedCheckr,
