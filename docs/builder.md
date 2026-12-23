@@ -52,9 +52,11 @@ assignments for the selected scope, then runs steps 6 to 8 again.
 - Metadata: `Gift_Subscription__c`, `Demo_Key__c` (external ID, unique),
   `GiftSubscriptionRenewalService`, `GiftRenewalPayments`, and the flows and
   validation rule listed in the README.
-- `Expired_Subscription_Locked` guards updates with `NOT(ISNEW())` so initial
-  inserts of `Expired` rows succeed while direct updates remain blocked (unless
-  `Gift_Subscription_Defaults` flips `Status__c` to `Active` first).
+- `Expired_Subscription_Locked` stops a change to `Next_Renewal_Date__c` or
+  `Renewal_Amount__c` while `Status__c` is `Expired`. Other fields can still
+  change. New records are exempt, so the seeded `Expired` rows load.
+  `Gift_Subscription_Defaults` can set `Status__c` to `Active` before the rule
+  runs, and then the change goes through. That is the tour's intentional bug.
 - Data: `data/accounts.json` (5 accounts) and `data/subscriptions.json` (60
   subscriptions, including `GS-01482` on Harbor Roasters at 54, status Expired).
 - Repeat runs skip existing subscriptions so relative dates are never rewritten
