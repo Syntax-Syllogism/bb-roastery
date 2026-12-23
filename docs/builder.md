@@ -81,8 +81,12 @@ assignments for the selected scope, then runs steps 6 to 8 again.
 
 ## CheckR layer (`--with checkr`)
 
-- Package: unlocked package `04tfj000000qEV7AAM` (admins only). The script
-  reuses it when it is already installed.
+- Package: unlocked package `04tfj000000qEV7AAM` (admins only). Package
+  identity is detected independently of version (by recorded
+  `SubscriberPackageId`, pinned version ID, or package name `CheckR`). If the
+  pinned version is already installed outside this demo, it is reused without
+  claiming ownership. If a different version of CheckR is already installed,
+  the builder refuses to upgrade, overwrite, or claim ownership of it.
 - Metadata: `AccountChecklistTrigger` (before insert and update), `BB_Credit_Vetting`,
   and `BB_Credit_Officer`.
 - Profile grant isolation and crash recovery:
@@ -101,9 +105,11 @@ assignments for the selected scope, then runs steps 6 to 8 again.
   - When CheckR was already installed outside this demo (no state file exists),
     no profile grants are removed and `CKR_Admin` is not modified.
   - Use `restoreCheckrState()` from `scripts/lib/seed.mjs` to restore the
-    recorded grants and remove `CKR_Admin` from all users in
-    `addedCkrAdminUsers`. The state file is removed only after restoration
-    succeeds.
+    recorded grants and remove `CKR_Admin` only from the users recorded in
+    `addedCkrAdminUsers` (falling back to the legacy `assignedCkrAdmin` flag
+    only when `addedCkrAdminUsers` is absent). Pre-existing `CKR_Admin`
+    assignments on admins who already held it are preserved. The state file is
+    removed only after restoration succeeds.
 - Users: creates `Priya Shah` via `User` record creation (Salesforce Platform
   license, when one is free; compatible with both scratch orgs and Developer
   Edition orgs), with `CKR_User` and `BB_Credit_Officer`.
@@ -142,11 +148,16 @@ username when you pass a user definition to `sf warden`.
 `--reset` deletes only records and assignments in the requested scope using
 exact `Demo_Key__c` lists (never a broad prefix query):
 
+- Before any reset writes (in both core-only and `--with checkr` modes), when
+  CheckR is installed (any version), the builder checks every `Account` in the
+  selected reset scope for dependent `CKR_ChecklistInstance__c` records. Any
+  non-demo instance (including unmarked templates, other template names, or
+  instances on any other Account in scope) stops the reset before anything is
+  deleted.
 - Always (core scope): the 60 core `Gift_Subscription__c` records and 5 core
-  `Account` records. If CheckR is installed and any `CKR_ChecklistInstance__c`
-  references `Daily Grind Café Group` (`bb-acct-daily-grind`), a core-only
-  `--reset` stops before deleting anything and asks you to re-run with
-  `--with checkr` (or remove non-demo instances first).
+  `Account` records. If demo CheckR checklist instance(s) depend on
+  `Daily Grind Café Group` (`bb-acct-daily-grind`), a core-only `--reset` stops
+  before deleting anything and asks you to re-run with `--with checkr`.
 - With `--with warden`: also the 40 Warden `Account` records and the Warden
   permission set / group assignments on `Maya Chen` and `Alex Kim`. A core-only
   `--reset` leaves Warden accounts and user assignments untouched.

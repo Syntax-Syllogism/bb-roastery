@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 
 export const CHECKR_PACKAGE_VERSION_ID = '04tfj000000qEV7AAM';
+export const CHECKR_PACKAGE_NAME_RE = /^checkr(?:\s|$|[-_])/i;
 export const SUPPORTED_LAYERS = ['warden', 'checkr'];
 
 export function runSf(args, { allowFailure = false } = {}) {
@@ -212,15 +213,64 @@ export function getFreeLicenses(alias, licenseName, { runSfFn = runSf } = {}) {
   return Math.max(0, Number(rec.TotalLicenses || 0) - Number(rec.UsedLicenses || 0));
 }
 
+export function findInstalledCheckrPackage(
+  alias,
+  { expectedPackageId = null, runSfFn = runSf } = {}
+) {
+  const res = runSfFn(['package', 'installed', 'list', '--target-org', alias, '--json']);
+  const rows = res.json?.result || [];
+  if (expectedPackageId) {
+    const byId = rows.find((row) => row.SubscriberPackageId === expectedPackageId);
+    if (byId) {
+      return byId;
+    }
+  }
+  const byVersion = rows.find((row) => row.SubscriberPackageVersionId === CHECKR_PACKAGE_VERSION_ID);
+  if (byVersion) {
+    return byVersion;
+  }
+  return (
+    rows.find((row) => CHECKR_PACKAGE_NAME_RE.test(String(row.SubscriberPackageName || '').trim())) ||
+    null
+  );
+}
+
+export function formatInstalledPackage(pkgRow) {
+  if (!pkgRow || typeof pkgRow !== 'object') {
+    return 'unknown';
+  }
+  const parts = [];
+  if (pkgRow.SubscriberPackageName) {
+    parts.push(pkgRow.SubscriberPackageName);
+  }
+  if (pkgRow.SubscriberPackageVersionNumber) {
+    parts.push(`v${pkgRow.SubscriberPackageVersionNumber}`);
+  }
+  if (pkgRow.SubscriberPackageVersionId) {
+    parts.push(pkgRow.SubscriberPackageVersionId);
+  }
+  return parts.join(' ') || 'unknown';
+}
+
 export function isPackageInstalled(alias, versionId, { runSfFn = runSf } = {}) {
   const res = runSfFn(['package', 'installed', 'list', '--target-org', alias, '--json']);
   const rows = res.json?.result || [];
   return rows.some((row) => row.SubscriberPackageVersionId === versionId);
 }
 
-export function installCheckrPackage(alias, { runSfFn = runSf, log = console.log } = {}) {
+export function installCheckrPackage(
+  alias,
+  { expectedPackageId = null, runSfFn = runSf, log = console.log } = {}
+) {
   log(`CheckR layer package: unlocked package version ${CHECKR_PACKAGE_VERSION_ID} (admins-only access).`);
-  if (isPackageInstalled(alias, CHECKR_PACKAGE_VERSION_ID, { runSfFn })) {
+  const existing = findInstalledCheckrPackage(alias, { expectedPackageId, runSfFn });
+  if (existing) {
+    if (existing.SubscriberPackageVersionId !== CHECKR_PACKAGE_VERSION_ID) {
+      throw new Error(
+        `Incompatible CheckR package version already installed (${formatInstalledPackage(existing)}). ` +
+          `This demo pins ${CHECKR_PACKAGE_VERSION_ID} and refuses to upgrade or claim ownership of an existing CheckR installation.`
+      );
+    }
     log('CheckR package already installed; skipping.');
     return false;
   }

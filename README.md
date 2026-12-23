@@ -64,15 +64,16 @@ the target org's username.
   `BB_Credit_Vetting`, and `BB_Credit_Officer`, creates `Priya Shah` when a free
   Salesforce Platform license is available, and seeds the `Wholesale Buyer Onboarding`
   template and checklist instance on `Daily Grind Café Group`.
-  Before installing CheckR, the builder records ownership under `.sf/`, retries
-  pending grant cleanup on interrupted reruns, refuses same-name templates not
-  owned by this demo, removes only the `System Administrator` grants for
-  `CKR_BypassGate` and `CKR_Audit_Maintenance`, and assigns `CKR_Admin` if
-  missing (all recorded for optional restoration). If CheckR was already
-  installed outside this demo, existing profile grants and `CKR_Admin` are left
-  untouched. Demo users are created via `User` record creation so both scratch
-  orgs and Developer Edition orgs work. The full details are in
-  [docs/builder.md](docs/builder.md).
+  Before installing CheckR, the builder detects CheckR independently of version
+  (refusing incompatible pre-existing versions instead of upgrading or claiming
+  ownership), records ownership under `.sf/`, retries pending grant cleanup on
+  interrupted reruns, refuses same-name templates not owned by this demo,
+  removes only the `System Administrator` grants for `CKR_BypassGate` and
+  `CKR_Audit_Maintenance`, and assigns `CKR_Admin` if missing (all recorded for
+  optional restoration). If CheckR was already installed outside this demo,
+  existing profile grants and `CKR_Admin` are left untouched. Demo users are
+  created via `User` record creation so both scratch orgs and Developer Edition
+  orgs work. The full details are in [docs/builder.md](docs/builder.md).
 
 ## Safety
 
@@ -86,8 +87,9 @@ the target org's username.
   passed.
 - Tags seeded Accounts and `Gift_Subscription__c` records with `Demo_Key__c`
   (`bb-...`). `--reset` deletes only exact keys in the requested layer scope,
-  and refuses a core-only reset when CheckR checklist instances depend on
-  `Daily Grind Café Group`.
+  preflights every Account in scope for dependent CheckR checklist instances
+  before writing (in both core-only and `--with checkr` modes), and refuses
+  non-demo dependencies or a core-only reset with demo CheckR instances.
 - Uses `.example` domains for all demo emails and reminder recipients.
 
 ## Tour and offline checks

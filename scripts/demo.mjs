@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -9,15 +8,17 @@ import {
   confirmOrg,
   createScratchOrg,
   deployMetadata,
+  findInstalledCheckrPackage,
+  formatInstalledPackage,
   getOrgInfo,
   installCheckrPackage,
-  isPackageInstalled,
   preflightCreateScratchOrg,
   runSf,
 } from './lib/org.mjs';
 import {
   getCheckrStatePath,
   markCheckrPackageInstalled,
+  readCheckrState,
   recordCheckrInstallIntent,
   resetDemoData,
   seedCheckrLayer,
@@ -123,6 +124,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     const result = resetDemoData(opts.org, orgInfo.orgId, {
       repoRoot: REPO_ROOT,
       layers: opts.with,
+      stateDir,
       runSfFn,
     });
     log(
@@ -143,20 +145,43 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
     if (opts.with.includes('checkr')) {
       const checkrStatePath = getCheckrStatePath(REPO_ROOT, orgInfo.orgId, stateDir);
-      const hadCheckrState = existsSync(checkrStatePath);
-      const alreadyInstalled = isPackageInstalled(opts.org, CHECKR_PACKAGE_VERSION_ID, { runSfFn });
-      if (!alreadyInstalled) {
+      const existingCheckrState = readCheckrState(checkrStatePath);
+      const installedCheckr = findInstalledCheckrPackage(opts.org, {
+        expectedPackageId: existingCheckrState?.subscriberPackageId || null,
+        runSfFn,
+      });
+      if (!installedCheckr) {
         recordCheckrInstallIntent(orgInfo.orgId, {
           repoRoot: REPO_ROOT,
           adminUsername: orgInfo.username,
           stateDir,
         });
         checkrJustInstalled = installCheckrPackage(opts.org, { runSfFn, log });
-        markCheckrPackageInstalled(orgInfo.orgId, { repoRoot: REPO_ROOT, stateDir });
-      } else if (hadCheckrState) {
+        const afterInstall = findInstalledCheckrPackage(opts.org, { runSfFn });
+        markCheckrPackageInstalled(orgInfo.orgId, {
+          repoRoot: REPO_ROOT,
+          stateDir,
+          subscriberPackageId: afterInstall?.SubscriberPackageId || null,
+          installedVersionId: afterInstall?.SubscriberPackageVersionId || CHECKR_PACKAGE_VERSION_ID,
+        });
+      } else if (installedCheckr.SubscriberPackageVersionId !== CHECKR_PACKAGE_VERSION_ID) {
+        const installedLabel = formatInstalledPackage(installedCheckr);
+        throw new Error(
+          existingCheckrState
+            ? `Incompatible CheckR package version installed (${installedLabel}). ` +
+              `This demo pins ${CHECKR_PACKAGE_VERSION_ID} and refuses to overwrite or modify the upgraded installation.`
+            : `Incompatible CheckR package version already installed (${installedLabel}). ` +
+              `This demo pins ${CHECKR_PACKAGE_VERSION_ID} and refuses to upgrade or claim ownership of an existing CheckR installation.`
+        );
+      } else if (existingCheckrState) {
         log(`CheckR layer package: unlocked package version ${CHECKR_PACKAGE_VERSION_ID} (admins-only access).`);
         log('CheckR package already installed; resuming demo-managed setup.');
-        markCheckrPackageInstalled(orgInfo.orgId, { repoRoot: REPO_ROOT, stateDir });
+        markCheckrPackageInstalled(orgInfo.orgId, {
+          repoRoot: REPO_ROOT,
+          stateDir,
+          subscriberPackageId: installedCheckr.SubscriberPackageId || null,
+          installedVersionId: installedCheckr.SubscriberPackageVersionId,
+        });
       } else {
         log(`CheckR layer package: unlocked package version ${CHECKR_PACKAGE_VERSION_ID} (admins-only access).`);
         log('CheckR package already installed; skipping.');

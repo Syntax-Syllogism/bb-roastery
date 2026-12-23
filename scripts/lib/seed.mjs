@@ -5,9 +5,9 @@ import {
   CHECKR_PACKAGE_VERSION_ID,
   assignPermissionSet,
   deriveOrgSuffix,
+  findInstalledCheckrPackage,
   getFreeLicenses,
   hasPermissionSetAssignment,
-  isPackageInstalled,
   queryUserId,
   runSf,
   suffixedUsername,
@@ -578,7 +578,7 @@ export function getCheckrStatePath(repoRoot, orgId, stateDir) {
   return join(baseDir, `bb-demo-checkr-state-${safeOrgId}.json`);
 }
 
-function readCheckrState(stateFilePath) {
+export function readCheckrState(stateFilePath) {
   if (!existsSync(stateFilePath)) {
     return null;
   }
@@ -602,6 +602,7 @@ function getTrackedAdminUsers(state) {
         users.push(u);
       }
     }
+    return users;
   }
   if (state?.assignedCkrAdmin && state?.adminUsername && !users.includes(state.adminUsername)) {
     users.push(state.adminUsername);
@@ -629,14 +630,29 @@ export function recordCheckrInstallIntent(orgId, { repoRoot, adminUsername = nul
   return state;
 }
 
-export function markCheckrPackageInstalled(orgId, { repoRoot, stateDir } = {}) {
+export function markCheckrPackageInstalled(
+  orgId,
+  { repoRoot, stateDir, subscriberPackageId = null, installedVersionId = null } = {}
+) {
   const stateFilePath = getCheckrStatePath(repoRoot, orgId, stateDir);
   const state = readCheckrState(stateFilePath);
   if (!state) {
     return null;
   }
+  let changed = false;
   if (state.installStatus === 'installing') {
     state.installStatus = 'installed';
+    changed = true;
+  }
+  if (subscriberPackageId && state.subscriberPackageId !== subscriberPackageId) {
+    state.subscriberPackageId = subscriberPackageId;
+    changed = true;
+  }
+  if (installedVersionId && state.installedVersionId !== installedVersionId) {
+    state.installedVersionId = installedVersionId;
+    changed = true;
+  }
+  if (changed) {
     writeCheckrState(stateFilePath, state);
   }
   return state;
@@ -787,7 +803,9 @@ export function seedCheckrLayer(
       if (!state.adminUsername) {
         state.adminUsername = targetAdmin;
       }
-      state.assignedCkrAdmin = true;
+      state.assignedCkrAdmin = Boolean(
+        state.adminUsername && state.addedCkrAdminUsers.includes(state.adminUsername)
+      );
       writeCheckrState(stateFilePath, state);
       assignPermissionSet(alias, 'CKR_Admin', {
         username: targetAdmin,
@@ -962,27 +980,78 @@ function deleteRecordsByExactKeys(alias, sobject, keys, { runSfFn = runSf } = {}
   return records.length;
 }
 
-function deleteDemoCheckrInstances(alias, { runSfFn = runSf } = {}) {
-  const acctIds = queryAccountIdsByDemoKey(alias, ['bb-acct-daily-grind'], { runSfFn });
-  const dailyGrindId = acctIds.get('bb-acct-daily-grind');
-  if (!dailyGrindId) {
-    return 0;
+function isDemoCheckrInstance(rec, parentDemoKey) {
+  return (
+    parentDemoKey === 'bb-acct-daily-grind' &&
+    rec.CKR_ChecklistTemplate__r?.CKR_DeveloperName__c === CHECKR_TEMPLATE_DEVELOPER_NAME &&
+    String(rec.CKR_ChecklistTemplate__r?.CKR_Description__c || '').includes(CHECKR_DEMO_TEMPLATE_MARKER)
+  );
+}
+
+function preflightCheckrResetDependencies(
+  alias,
+  accountKeys,
+  { includeCheckrLayer = false, expectedPackageId = null, runSfFn = runSf } = {}
+) {
+  if (!findInstalledCheckrPackage(alias, { expectedPackageId, runSfFn })) {
+    return [];
   }
+  const acctIdsByKey = queryAccountIdsByDemoKey(alias, accountKeys, { runSfFn });
+  if (acctIdsByKey.size === 0) {
+    return [];
+  }
+  const keyByAccountId = new Map();
+  for (const [demoKey, id] of acctIdsByKey.entries()) {
+    keyByAccountId.set(id, demoKey);
+  }
+  const accountIds = [...keyByAccountId.keys()];
   const res = runSfFn([
     'data',
     'query',
     '--target-org',
     alias,
     '--query',
-    `SELECT Id, CKR_ChecklistTemplate__r.CKR_Description__c FROM CKR_ChecklistInstance__c WHERE CKR_ParentObjectApiName__c = 'Account' AND CKR_ParentRecordId__c = '${dailyGrindId}' AND CKR_ChecklistTemplate__r.CKR_DeveloperName__c = '${CHECKR_TEMPLATE_DEVELOPER_NAME}'`,
+    `SELECT Id, CKR_ParentRecordId__c, CKR_ChecklistTemplate__r.CKR_DeveloperName__c, CKR_ChecklistTemplate__r.CKR_Description__c FROM CKR_ChecklistInstance__c WHERE CKR_ParentObjectApiName__c = 'Account' AND CKR_ParentRecordId__c IN (${soqlInClause(accountIds)})`,
     '--json',
   ]);
-  let deleted = 0;
-  for (const rec of res.json?.result?.records || []) {
-    const desc = String(rec.CKR_ChecklistTemplate__r?.CKR_Description__c || '');
-    if (!desc.includes(CHECKR_DEMO_TEMPLATE_MARKER)) {
-      continue;
+  const instances = res.json?.result?.records || [];
+  if (instances.length === 0) {
+    return [];
+  }
+
+  const demoOwned = [];
+  const nonDemo = [];
+  for (const rec of instances) {
+    if (isDemoCheckrInstance(rec, keyByAccountId.get(rec.CKR_ParentRecordId__c))) {
+      demoOwned.push(rec);
+    } else {
+      nonDemo.push(rec);
     }
+  }
+
+  if (nonDemo.length > 0) {
+    const affected = [
+      ...new Set(nonDemo.map((rec) => keyByAccountId.get(rec.CKR_ParentRecordId__c) || rec.CKR_ParentRecordId__c)),
+    ].sort();
+    throw new Error(
+      `Refusing --reset because ${nonDemo.length} non-demo CheckR checklist instance(s) reference ` +
+        `account(s) in reset scope (${affected.join(', ')}). Remove or reparent those instances before resetting.`
+    );
+  }
+
+  if (!includeCheckrLayer && demoOwned.length > 0) {
+    throw new Error(
+      `Refusing core-only --reset because ${demoOwned.length} CheckR checklist instance(s) depend on ` +
+        'Daily Grind Café Group (bb-acct-daily-grind). Re-run with --with checkr to reset and recreate the checklist instance.'
+    );
+  }
+
+  return demoOwned;
+}
+
+function deleteCheckrInstancesByIds(alias, instances, { runSfFn = runSf } = {}) {
+  let deleted = 0;
+  for (const rec of instances) {
     runSfFn([
       'data',
       'delete',
@@ -998,43 +1067,6 @@ function deleteDemoCheckrInstances(alias, { runSfFn = runSf } = {}) {
     deleted++;
   }
   return deleted;
-}
-
-function assertNoDependentCheckrInstances(alias, { runSfFn = runSf } = {}) {
-  if (!isPackageInstalled(alias, CHECKR_PACKAGE_VERSION_ID, { runSfFn })) {
-    return;
-  }
-  const acctIds = queryAccountIdsByDemoKey(alias, ['bb-acct-daily-grind'], { runSfFn });
-  const dailyGrindId = acctIds.get('bb-acct-daily-grind');
-  if (!dailyGrindId) {
-    return;
-  }
-  const res = runSfFn([
-    'data',
-    'query',
-    '--target-org',
-    alias,
-    '--query',
-    `SELECT Id, CKR_ChecklistTemplate__r.CKR_DeveloperName__c, CKR_ChecklistTemplate__r.CKR_Description__c FROM CKR_ChecklistInstance__c WHERE CKR_ParentObjectApiName__c = 'Account' AND CKR_ParentRecordId__c = '${dailyGrindId}'`,
-    '--json',
-  ]);
-  const instances = res.json?.result?.records || [];
-  if (instances.length === 0) {
-    return;
-  }
-  const nonDemo = instances.filter(
-    (rec) => !String(rec.CKR_ChecklistTemplate__r?.CKR_Description__c || '').includes(CHECKR_DEMO_TEMPLATE_MARKER)
-  );
-  if (nonDemo.length > 0) {
-    throw new Error(
-      `Refusing core-only --reset because ${nonDemo.length} non-demo CheckR checklist instance(s) reference ` +
-        'Daily Grind Café Group (bb-acct-daily-grind). Remove or reparent those instances before resetting core accounts.'
-    );
-  }
-  throw new Error(
-    `Refusing core-only --reset because ${instances.length} CheckR checklist instance(s) depend on ` +
-      'Daily Grind Café Group (bb-acct-daily-grind). Re-run with --with checkr to reset and recreate the checklist instance.'
-  );
 }
 
 function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfFn = runSf } = {}) {
@@ -1120,7 +1152,7 @@ function removeDemoUserAssignments(alias, orgId, { repoRoot, layers = [], runSfF
   return removed;
 }
 
-export function resetDemoData(alias, orgId, { repoRoot, layers = [], runSfFn = runSf } = {}) {
+export function resetDemoData(alias, orgId, { repoRoot, layers = [], stateDir, runSfFn = runSf } = {}) {
   const coreAccounts = JSON.parse(readFileSync(join(repoRoot, 'data/accounts.json'), 'utf8'));
   const coreSubs = JSON.parse(readFileSync(join(repoRoot, 'data/subscriptions.json'), 'utf8'));
 
@@ -1131,12 +1163,15 @@ export function resetDemoData(alias, orgId, { repoRoot, layers = [], runSfFn = r
   }
   const subKeys = coreSubs.map((s) => s.Demo_Key__c);
 
-  if (!layers.includes('checkr')) {
-    assertNoDependentCheckrInstances(alias, { runSfFn });
-  }
+  const checkrState = readCheckrState(getCheckrStatePath(repoRoot, orgId, stateDir));
+  const demoInstancesToDelete = preflightCheckrResetDependencies(alias, accountKeys, {
+    includeCheckrLayer: layers.includes('checkr'),
+    expectedPackageId: checkrState?.subscriberPackageId || null,
+    runSfFn,
+  });
 
   const deletedCheckrInstances = layers.includes('checkr')
-    ? deleteDemoCheckrInstances(alias, { runSfFn })
+    ? deleteCheckrInstancesByIds(alias, demoInstancesToDelete, { runSfFn })
     : 0;
   const deletedSubs = deleteRecordsByExactKeys(alias, 'Gift_Subscription__c', subKeys, { runSfFn });
   const deletedAccounts = deleteRecordsByExactKeys(alias, 'Account', accountKeys, { runSfFn });

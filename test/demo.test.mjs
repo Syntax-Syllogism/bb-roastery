@@ -332,15 +332,25 @@ if (args[0] === 'project' && args[1] === 'deploy' && args[2] === 'start') {
 if (args[0] === 'package' && args[1] === 'installed' && args[2] === 'list') {
   out({
     status: 0,
-    result: state.installedPackages.map((id) => ({ SubscriberPackageVersionId: id })),
+    result: state.installedPackages.map((entry) =>
+      typeof entry === 'string' ? { SubscriberPackageVersionId: entry } : entry
+    ),
   });
 }
 
 if (args[0] === 'package' && args[1] === 'install') {
   const pkg = flag('--package');
   if (!pkg) fail('Missing --package');
-  if (!state.installedPackages.includes(pkg)) {
-    state.installedPackages.push(pkg);
+  const already = state.installedPackages.some((entry) =>
+    typeof entry === 'string' ? entry === pkg : entry.SubscriberPackageVersionId === pkg
+  );
+  if (!already) {
+    state.installedPackages.push({
+      SubscriberPackageId: '033fj000000CHK1AAA',
+      SubscriberPackageName: 'CheckR',
+      SubscriberPackageVersionId: pkg,
+      SubscriberPackageVersionNumber: '0.2.1.1',
+    });
     // Fresh CheckR install grants CKR_BypassGate & CKR_Audit_Maintenance to System Administrator.
     state.setupEntityAccess.push(
       {
@@ -586,9 +596,13 @@ if (args[0] === 'data' && args[1] === 'query') {
   if (/FROM CKR_ChecklistInstance__c\\b/i.test(q)) {
     const tplId = parseEq(q, 'CKR_ChecklistTemplate__c');
     const tplDevName = parseEq(q, 'CKR_ChecklistTemplate__r\\\\.CKR_DeveloperName__c');
+    const parentObj = parseEq(q, 'CKR_ParentObjectApiName__c');
+    const parentIn = parseInList(q, 'CKR_ParentRecordId__c');
     const parentId = parseEq(q, 'CKR_ParentRecordId__c');
     let recs = state.instances;
-    if (parentId) recs = recs.filter((i) => i.CKR_ParentRecordId__c === parentId);
+    if (parentObj) recs = recs.filter((i) => i.CKR_ParentObjectApiName__c === parentObj);
+    if (parentIn) recs = recs.filter((i) => parentIn.includes(i.CKR_ParentRecordId__c));
+    else if (parentId) recs = recs.filter((i) => i.CKR_ParentRecordId__c === parentId);
     if (tplId) recs = recs.filter((i) => i.CKR_ChecklistTemplate__c === tplId);
     if (tplDevName) {
       const tpl = state.templates.find((t) => t.CKR_DeveloperName__c === tplDevName);
@@ -1880,6 +1894,339 @@ test('CheckR refuses collision with pre-existing inactive same-name template wit
   } finally {
     fake.cleanup();
     rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('reset preflights all Accounts in scope and refuses non-demo CheckR instances in both reset modes', async () => {
+  const orgId = '00Dxx0000001depEAA';
+  const stateDir = mkdtempSync(join(tmpdir(), 'bb-ckr-dep-'));
+  const fake = makeFakeSf({
+    orgRecord: devEditionOrgRecord(orgId),
+    freeSalesforceLicenses: 2,
+    freePlatformLicenses: 1,
+  });
+  try {
+    // Setup core + warden + checkr cleanly.
+    const setupCode = await demoMain(['--org', 'bb-dep', '--with', 'warden,checkr', '--yes'], {
+      runSfFn: fake.runSfFn,
+      stateDir,
+      log: () => {},
+    });
+    assert.equal(setupCode, 0);
+
+    const baseState = fake.readState();
+    const dailyGrindId = baseState.accounts.find((a) => a.Demo_Key__c === 'bb-acct-daily-grind').Id;
+    const harborId = baseState.accounts.find((a) => a.Demo_Key__c === 'bb-acct-harbor-roasters').Id;
+    const wardenAcctId = baseState.accounts.find((a) => a.Demo_Key__c.startsWith('bb-wdn-')).Id;
+    const demoTplId = baseState.templates[0].Id;
+
+    // 1. Add an unrelated custom template instance on Daily Grind.
+    fake.writeState((s) => {
+      s.templates.push({
+        Id: 'a10NONDEMO00001AAA',
+        CKR_DeveloperName__c: 'Custom_Credit_Review',
+        CKR_Description__c: 'External checklist',
+        CKR_Active__c: true,
+        CKR_Status__c: 'Published',
+      });
+      s.instances.push({
+        Id: 'a11NONDEMO00001AAA',
+        CKR_ChecklistTemplate__c: 'a10NONDEMO00001AAA',
+        CKR_ParentObjectApiName__c: 'Account',
+        CKR_ParentRecordId__c: dailyGrindId,
+      });
+    });
+
+    for (const args of [
+      ['--org', 'bb-dep', '--reset', '--yes'],
+      ['--org', 'bb-dep', '--reset', '--with', 'checkr', '--yes'],
+    ]) {
+      await assert.rejects(
+        () => demoMain(args, { runSfFn: fake.runSfFn, stateDir, log: () => {} }),
+        /non-demo CheckR checklist instance.*bb-acct-daily-grind/
+      );
+      const after = fake.readState();
+      assert.equal(after.accounts.length, 45, `No Accounts deleted for ${args.join(' ')}`);
+      assert.equal(after.subscriptions.length, 60, `No Subscriptions deleted for ${args.join(' ')}`);
+      assert.equal(after.instances.length, 2, `No Instances deleted for ${args.join(' ')}`);
+      assert.ok(after.instances.some((i) => i.Id === 'a11NONDEMO00001AAA'));
+      assert.equal(after.accounts.find((a) => a.Demo_Key__c === 'bb-acct-daily-grind').Id, dailyGrindId);
+    }
+
+    // 2. Move the non-demo instance to another core Account (Harbor Roasters).
+    fake.writeState((s) => {
+      const inst = s.instances.find((i) => i.Id === 'a11NONDEMO00001AAA');
+      inst.CKR_ParentRecordId__c = harborId;
+    });
+    for (const args of [
+      ['--org', 'bb-dep', '--reset', '--yes'],
+      ['--org', 'bb-dep', '--reset', '--with', 'checkr', '--yes'],
+    ]) {
+      await assert.rejects(
+        () => demoMain(args, { runSfFn: fake.runSfFn, stateDir, log: () => {} }),
+        /non-demo CheckR checklist instance.*bb-acct-harbor-roasters/
+      );
+      const after = fake.readState();
+      assert.equal(after.accounts.length, 45);
+      assert.equal(after.subscriptions.length, 60);
+      assert.equal(after.instances.length, 2);
+      assert.equal(after.accounts.find((a) => a.Demo_Key__c === 'bb-acct-harbor-roasters').Id, harborId);
+    }
+
+    // 3. Even a demo-marked template instance attached to a non-Daily-Grind Account is refused.
+    fake.writeState((s) => {
+      const inst = s.instances.find((i) => i.Id === 'a11NONDEMO00001AAA');
+      inst.CKR_ChecklistTemplate__c = demoTplId;
+      inst.CKR_ParentRecordId__c = harborId;
+    });
+    await assert.rejects(
+      () =>
+        demoMain(['--org', 'bb-dep', '--reset', '--with', 'checkr', '--yes'], {
+          runSfFn: fake.runSfFn,
+          stateDir,
+          log: () => {},
+        }),
+      /non-demo CheckR checklist instance.*bb-acct-harbor-roasters/
+    );
+
+    // 4. Non-demo instance on a Warden Account blocks --reset --with warden / warden,checkr,
+    //    but does NOT block --reset --with checkr (because that Warden Account is not in scope).
+    fake.writeState((s) => {
+      const inst = s.instances.find((i) => i.Id === 'a11NONDEMO00001AAA');
+      inst.CKR_ChecklistTemplate__c = 'a10NONDEMO00001AAA';
+      inst.CKR_ParentRecordId__c = wardenAcctId;
+    });
+    for (const args of [
+      ['--org', 'bb-dep', '--reset', '--with', 'warden', '--yes'],
+      ['--org', 'bb-dep', '--reset', '--with', 'warden,checkr', '--yes'],
+    ]) {
+      await assert.rejects(
+        () => demoMain(args, { runSfFn: fake.runSfFn, stateDir, log: () => {} }),
+        /non-demo CheckR checklist instance.*bb-wdn-/
+      );
+      assert.equal(fake.readState().accounts.length, 45);
+      assert.equal(fake.readState().instances.length, 2);
+    }
+
+    const checkrResetCode = await demoMain(['--org', 'bb-dep', '--reset', '--with', 'checkr', '--yes'], {
+      runSfFn: fake.runSfFn,
+      stateDir,
+      log: () => {},
+    });
+    assert.equal(checkrResetCode, 0);
+    const afterScoped = fake.readState();
+    assert.ok(afterScoped.accounts.some((a) => a.Id === wardenAcctId), 'Warden account preserved');
+    assert.ok(
+      afterScoped.instances.some((i) => i.Id === 'a11NONDEMO00001AAA' && i.CKR_ParentRecordId__c === wardenAcctId),
+      'Out-of-scope Warden checklist instance preserved'
+    );
+  } finally {
+    fake.cleanup();
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('restoreCheckrState treats addedCkrAdminUsers as authoritative and preserves pre-existing admin CKR_Admin', () => {
+  const orgId = '00Dxx0000001admEAA';
+  const stateDir = mkdtempSync(join(tmpdir(), 'bb-ckr-adm-'));
+  const fake = makeFakeSf({
+    orgRecord: scratchOrgRecord(orgId),
+    freePlatformLicenses: 0,
+    initialUsers: [
+      {
+        Id: '005000000000002AAA',
+        Username: 'admin2@bb-demo.example',
+        FirstName: 'Admin',
+        LastName: 'Two',
+        ProfileName: 'System Administrator',
+        IsActive: true,
+      },
+    ],
+    initialPermsetAssignments: [
+      {
+        Id: '0PaPREEXIST001AAA',
+        AssigneeId: '005000000000001AAA',
+        PermissionSetName: 'CKR_Admin',
+      },
+    ],
+  });
+  try {
+    seedCore('bb-adm', { repoRoot: REPO_ROOT, runSfFn: fake.runSfFn });
+    fake.runSfFn([
+      'package',
+      'install',
+      '--package',
+      CHECKR_PACKAGE_VERSION_ID,
+      '--target-org',
+      'bb-adm',
+      '--security-type',
+      'AdminsOnly',
+      '--json',
+    ]);
+
+    // Admin 1 already holds CKR_Admin before demo setup.
+    seedCheckrLayer('bb-adm', orgId, {
+      repoRoot: REPO_ROOT,
+      adminUsername: 'admin@bb-demo.example',
+      checkrJustInstalled: true,
+      stateDir,
+      runSfFn: fake.runSfFn,
+      log: () => {},
+    });
+    const statePath = getCheckrStatePath(REPO_ROOT, orgId, stateDir);
+    const state1 = JSON.parse(readFileSync(statePath, 'utf8'));
+    assert.deepEqual(state1.addedCkrAdminUsers, []);
+    assert.equal(state1.assignedCkrAdmin, false);
+
+    // Admin 2 does NOT hold CKR_Admin; demo assigns it to admin 2 only.
+    seedCheckrLayer('bb-adm', orgId, {
+      repoRoot: REPO_ROOT,
+      adminUsername: 'admin2@bb-demo.example',
+      stateDir,
+      runSfFn: fake.runSfFn,
+      log: () => {},
+    });
+    const state2 = JSON.parse(readFileSync(statePath, 'utf8'));
+    assert.deepEqual(state2.addedCkrAdminUsers, ['admin2@bb-demo.example']);
+    assert.equal(state2.assignedCkrAdmin, false);
+
+    // Even if a state file also had assignedCkrAdmin: true, addedCkrAdminUsers is authoritative.
+    state2.assignedCkrAdmin = true;
+    writeFileSync(statePath, `${JSON.stringify(state2, null, 2)}\n`, 'utf8');
+
+    const restored = restoreCheckrState('bb-adm', orgId, {
+      repoRoot: REPO_ROOT,
+      stateDir,
+      runSfFn: fake.runSfFn,
+      log: () => {},
+    });
+    assert.deepEqual(restored.removedCkrAdminUsers, ['admin2@bb-demo.example']);
+    const remaining = fake
+      .readState()
+      .permissionSetAssignments.filter((a) => a.PermissionSetName === 'CKR_Admin')
+      .map((a) => a.AssigneeId);
+    assert.deepEqual(remaining, ['005000000000001AAA'], 'Admin 1 pre-existing CKR_Admin must be preserved');
+  } finally {
+    fake.cleanup();
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('CheckR package identity detection refuses different external versions and protects reset after upgrade', async () => {
+  // 1. Pre-existing older CheckR version on DE: setup refuses without installing, writing state, or removing grants.
+  const orgId1 = '00Dxx0000001oldEAA';
+  const stateDir1 = mkdtempSync(join(tmpdir(), 'bb-ckr-old-'));
+  const fake1 = makeFakeSf({
+    orgRecord: devEditionOrgRecord(orgId1),
+    installedPackages: [
+      {
+        SubscriberPackageId: '033fj000000CHK1AAA',
+        SubscriberPackageName: 'CheckR',
+        SubscriberPackageVersionId: '04tfj000000OLD1AAA',
+        SubscriberPackageVersionNumber: '0.1.0.1',
+      },
+    ],
+    initialSetupEntityAccess: [
+      {
+        Id: '0J0EXTADMIN0001AAA',
+        ParentId: '0PS-PROFILE-ADMIN',
+        ProfileName: 'System Administrator',
+        IsOwnedByProfile: true,
+        SetupEntityId: '0CP000000000001AAA',
+        DeveloperName: 'CKR_BypassGate',
+      },
+    ],
+  });
+  try {
+    await assert.rejects(
+      () =>
+        demoMain(['--org', 'bb-old', '--with', 'checkr', '--yes'], {
+          runSfFn: fake1.runSfFn,
+          stateDir: stateDir1,
+          log: () => {},
+        }),
+      /Incompatible CheckR package version already installed.*04tfj000000OLD1AAA/
+    );
+    const calls = fake1.readCalls();
+    assert.equal(
+      calls.some((c) => c.args[0] === 'package' && c.args[1] === 'install'),
+      false,
+      'Must not install or upgrade over an existing external CheckR version'
+    );
+    assert.equal(
+      calls.some((c) => c.args[0] === 'project' && c.args[1] === 'deploy' && c.args[2] === 'start' && c.args.join(' ').includes('layers/checkr')),
+      false,
+      'Must not deploy CheckR shims over an incompatible version'
+    );
+    assert.equal(
+      existsSync(getCheckrStatePath(REPO_ROOT, orgId1, stateDir1)),
+      false,
+      'Must not create demo-owned state for an external CheckR installation'
+    );
+    assert.equal(fake1.readState().setupEntityAccess.length, 1);
+    assert.equal(fake1.readState().setupEntityAccess[0].Id, '0J0EXTADMIN0001AAA');
+  } finally {
+    fake1.cleanup();
+    rmSync(stateDir1, { recursive: true, force: true });
+  }
+
+  // 2. Demo-managed org upgraded externally to a newer CheckR version: setup refuses to overwrite and
+  //    core-only --reset still detects CheckR and protects Daily Grind's checklist instance.
+  const orgId2 = '00Dxx0000001upgEAA';
+  const stateDir2 = mkdtempSync(join(tmpdir(), 'bb-ckr-upg-'));
+  const fake2 = makeFakeSf({
+    orgRecord: scratchOrgRecord(orgId2),
+    freePlatformLicenses: 1,
+  });
+  try {
+    const code = await demoMain(['--org', 'bb-upg', '--with', 'checkr', '--yes'], {
+      runSfFn: fake2.runSfFn,
+      stateDir: stateDir2,
+      log: () => {},
+    });
+    assert.equal(code, 0);
+    const savedState = JSON.parse(readFileSync(getCheckrStatePath(REPO_ROOT, orgId2, stateDir2), 'utf8'));
+    assert.equal(savedState.subscriberPackageId, '033fj000000CHK1AAA');
+    assert.equal(savedState.installedVersionId, CHECKR_PACKAGE_VERSION_ID);
+
+    // Simulate external upgrade to a newer version (even with a different package name, matched by SubscriberPackageId).
+    fake2.writeState((s) => {
+      s.installedPackages = [
+        {
+          SubscriberPackageId: '033fj000000CHK1AAA',
+          SubscriberPackageName: 'CheckR',
+          SubscriberPackageVersionId: '04tfj000000NEW2AAA',
+          SubscriberPackageVersionNumber: '0.2.2.1',
+        },
+      ];
+    });
+
+    await assert.rejects(
+      () =>
+        demoMain(['--org', 'bb-upg', '--with', 'checkr', '--yes'], {
+          runSfFn: fake2.runSfFn,
+          stateDir: stateDir2,
+          log: () => {},
+        }),
+      /Incompatible CheckR package version installed.*04tfj000000NEW2AAA/
+    );
+
+    const dailyGrindId = fake2.readState().accounts.find((a) => a.Demo_Key__c === 'bb-acct-daily-grind').Id;
+    await assert.rejects(
+      () =>
+        demoMain(['--org', 'bb-upg', '--reset', '--yes'], {
+          runSfFn: fake2.runSfFn,
+          stateDir: stateDir2,
+          log: () => {},
+        }),
+      /Refusing core-only --reset.*Daily Grind/
+    );
+    assert.equal(fake2.readState().accounts.find((a) => a.Demo_Key__c === 'bb-acct-daily-grind').Id, dailyGrindId);
+    assert.equal(fake2.readState().instances.length, 1);
+    assert.equal(fake2.readState().subscriptions.length, 60);
+  } finally {
+    fake2.cleanup();
+    rmSync(stateDir2, { recursive: true, force: true });
   }
 });
 
