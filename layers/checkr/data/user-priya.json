@@ -1,0 +1,11 @@
+{
+  "FirstName": "Priya",
+  "LastName": "Shah",
+  "Alias": "pshah",
+  "Email": "priya@brewtiful-beans.example",
+  "Username": "priya@brewtiful-beans.example",
+  "Title": "Credit & Compliance Officer",
+  "profileName": "Standard Platform User",
+  "permsets": ["CKR_User", "BB_Credit_Officer"],
+  "generatePassword": false
+}

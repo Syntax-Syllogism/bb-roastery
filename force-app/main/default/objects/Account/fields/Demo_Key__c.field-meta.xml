@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Demo_Key__c</fullName>
+    <caseSensitive>true</caseSensitive>
+    <description>Stable external key used by the Brewtiful Beans demo seed and reset scripts.</description>
+    <externalId>true</externalId>
+    <label>Demo Key</label>
+    <length>80</length>
+    <required>false</required>
+    <trackFeedHistory>false</trackFeedHistory>
+    <type>Text</type>
+    <unique>true</unique>
+</CustomField>

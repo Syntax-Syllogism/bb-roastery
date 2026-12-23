@@ -2,7 +2,6 @@
 //
 // The gate runs on the host, which is authorised to the `bb-roastery` scratch
 // org; the agents themselves have no network or Salesforce auth.
-// Engines match ~/projects/syntax-syllogism/aloop/loop.config.mjs.
 export default {
   baseBranch: 'main',
   branchPrefix: 'feat/',

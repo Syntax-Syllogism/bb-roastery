@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PermissionSet xmlns="http://soap.sforce.com/2006/04/metadata">
+    <description>Extra permission set intentionally assigned to Maya Chen to demonstrate drift in the Warden tour.</description>
+    <hasActivationRequired>false</hasActivationRequired>
+    <label>Data Export</label>
+    <userPermissions>
+        <enabled>true</enabled>
+        <name>ExportReport</name>
+    </userPermissions>
+</PermissionSet>

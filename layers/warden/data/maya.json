@@ -1,0 +1,15 @@
+[
+  {
+    "Username": "maya@brewtiful-beans.example",
+    "FirstName": "Maya",
+    "LastName": "Chen",
+    "Alias": "mchen",
+    "Email": "maya@brewtiful-beans.example",
+    "Title": "Seasonal Support & Sales Rep",
+    "ProfileName": "BB Seasonal",
+    "personas": [
+      "SalesRep",
+      "Support"
+    ]
+  }
+]

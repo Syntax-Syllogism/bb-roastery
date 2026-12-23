@@ -1,0 +1,27 @@
+[
+  {
+    "Demo_Key__c": "bb-acct-hq",
+    "Name": "Brewtiful Beans HQ",
+    "Industry": "Food & Beverage"
+  },
+  {
+    "Demo_Key__c": "bb-acct-copper-kettle",
+    "Name": "Copper Kettle Coffee",
+    "Industry": "Food & Beverage"
+  },
+  {
+    "Demo_Key__c": "bb-acct-daily-grind",
+    "Name": "Daily Grind Café Group",
+    "Industry": "Food & Beverage"
+  },
+  {
+    "Demo_Key__c": "bb-acct-harbor-roasters",
+    "Name": "Harbor Roasters",
+    "Industry": "Food & Beverage"
+  },
+  {
+    "Demo_Key__c": "bb-acct-morning-ritual",
+    "Name": "Morning Ritual Cafés",
+    "Industry": "Hospitality"
+  }
+]

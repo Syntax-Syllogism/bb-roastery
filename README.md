@@ -1,23 +1,100 @@
 # Brewtiful Beans Roastery
 
-A small Salesforce DX project for Brewtiful Beans, a fictional coffee roaster.
-It holds the gift-subscription renewal code: the `Gift_Subscription__c` object,
-`GiftSubscriptionRenewalService` and its test, and the `Gift_Subscriptions`
-permission set.
+A public Salesforce DX demo org for **Brewtiful Beans**, a fictional coffee
+roaster featured across the Syntax & Syllogism blog posts. One command deploys
+the metadata, seeds the customers and gift subscriptions from the posts, and
+verifies the org.
 
-## Working on it
+## Prerequisites
+
+- **Node.js 22+** (no runtime npm dependencies)
+- **Salesforce CLI (`sf`)**
+- Either a **Dev Hub** (to create a new scratch org with `--create`) or an
+  existing **scratch org** or **Developer Edition** org
+
+Setup calls `sf` directly, so you do not need any extra CLI tools to build the
+org.
+
+## Quick start
+
+Create a new scratch org, deploy core metadata, seed data, and verify:
 
 ```sh
-sfd deploy -d force-app -o bb-roastery
-sfd test -n GiftSubscriptionRenewalServiceTest -o bb-roastery
+npm run demo -- --org bb-roastery --create
 ```
 
-Changes go through [aloop](https://github.com/Syntax-Syllogism/aloop): write a
-work item in `work-items/`, then
+Use an existing scratch org or Developer Edition org:
+
+```sh
+npm run demo -- --org <alias>
+```
+
+Add optional layers:
+
+```sh
+npm run demo -- --org <alias> --with warden,checkr
+```
+
+Reset only the records and demo user assignments this script created, then seed
+again:
+
+```sh
+npm run demo -- --org <alias> --reset
+```
+
+Add `--yes` to skip the interactive confirmation prompt after the script prints
+the target org's username.
+
+## Layers
+
+- **Core (default):** no package dependencies. Deploys `Gift_Subscription__c`,
+  `Demo_Key__c`, `GiftSubscriptionRenewalService`, `GiftRenewalPayments`,
+  `Gift_Subscription_Defaults` (with the intentional tour bug),
+  `Expired_Subscription_Locked`, `Gift_Subscription_Renewal`,
+  `Gift_Renewal_Reminder_Email` (`.example` recipient only), and seeds 5 named
+  accounts plus 60 gift subscriptions (including `GS-01482`).
+- **`--with warden`:** adds `Account.Region__c`, 40 wholesale region accounts,
+  `BB Seasonal`, `Sales_Console`, `Service_Console`, `Reports_Viewer`,
+  `Data_Export`, `Sales_Team`, `Support_Cases`, and demo users `Maya Chen` and
+  `Alex Kim` when free Salesforce licenses are available. Does not install
+  `warden-base` automatically.
+- **`--with checkr`:** announces and installs the CheckR unlocked package
+  (`04tfj000000qEV7AAM`, admins-only), deploys `AccountChecklistTrigger`,
+  `BB_Credit_Vetting`, and `BB_Credit_Officer`, creates `Priya Shah` when a free
+  Salesforce Platform license is available, and seeds the `Wholesale Buyer Onboarding`
+  template on `Daily Grind Café Group`.
+
+## Safety
+
+- Refuses to run without `--org <alias>`. Never uses the default org.
+- Queries `Organization` before any write and allows only **scratch orgs** and
+  **Developer Edition** orgs. There is no override flag.
+- Prints the target org's username and asks for confirmation unless `--yes` is
+  passed.
+- Tags seeded Accounts and `Gift_Subscription__c` records with `Demo_Key__c`
+  (`bb-...`). `--reset` deletes only records matching that prefix.
+- Uses `.example` domains for all demo emails and reminder recipients.
+
+## Tour and offline checks
+
+Walk through the published posts step by step in [docs/tour.md](docs/tour.md).
+
+Run offline checks and tests (no org required):
+
+```sh
+npm run demo:check
+npm test
+```
+
+## Working with aloop
+
+Changes go through [aloop](https://github.com/Syntax-Syllogism/aloop) using
+work items in `work-items/` and the gate configured in `loop.config.mjs`:
 
 ```sh
 aloop --task-file work-items/<item>.md --name <item> --preset work-item
 ```
 
-The gate in `loop.config.mjs` deploys to the `bb-roastery` scratch org and
-runs the Apex tests there.
+## License
+
+[MIT](LICENSE)

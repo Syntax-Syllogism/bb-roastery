@@ -1,0 +1,24 @@
+{
+  "Support": {
+    "label": "Support",
+    "description": "Seasonal customer support crew handling gift subscription cases.",
+    "permissionSets": [
+      "Service_Console",
+      "Reports_Viewer"
+    ],
+    "queues": [
+      "Support_Cases"
+    ]
+  },
+  "SalesRep": {
+    "label": "Sales Rep",
+    "description": "Wholesale sales representative managing roastery accounts.",
+    "permissionSets": [
+      "Sales_Console",
+      "Reports_Viewer"
+    ],
+    "publicGroups": [
+      "Sales_Team"
+    ]
+  }
+}
