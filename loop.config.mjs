@@ -1,8 +1,8 @@
 // aloop configuration for the Brewtiful Beans roastery demo org.
 //
-// The gate runs on the host, which is authorised to the `bb-roastery` scratch
-// org; the agents themselves have no network or Salesforce auth.
-// Engines match ~/projects/syntax-syllogism/aloop/loop.config.mjs.
+// The gate runs on the host, which is signed in to the `bb-roastery` scratch org.
+// Agents run on the same machine. Some of them can reach the org too, so use a
+// scratch org that holds only demo data.
 export default {
   baseBranch: 'main',
   branchPrefix: 'feat/',
@@ -15,8 +15,9 @@ export default {
   },
   phases: ['implement', 'docs', 'gate', 'review', 'address', 'pr-description', 'publish'],
   gate: [
+    'npm run demo:check',
     'sfd deploy -d force-app -o bb-roastery',
-    'sfd test -n GiftSubscriptionRenewalServiceTest -o bb-roastery',
+    'sfd test -l RunLocalTests -o bb-roastery',
   ],
   maxRounds: 3,
   timeoutMs: 30 * 60 * 1000,

@@ -47,5 +47,8 @@ $RECYCLE.BIN/
 **/.venv/
 **/venv/
 
+# Tour files written by the demo script
+.demo/
+
 # aloop run state
 .loop/
